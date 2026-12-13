@@ -156,6 +156,7 @@ pub struct Connection {
 /// to no address listens (a vanilla server with `server-ip` empty): `[::]` with `IPV6_V6ONLY` off, so an IPv4
 /// peer arrives as `::ffff:a.b.c.d`. `SO_REUSEADDR` as std's `TcpListener::bind` sets it on Unix, never on
 /// Windows (where it would let another program take the port). Blocking, like std's.
+#[cfg(not(target_os = "wasi"))]
 pub fn bind_dual_stack(port: u16) -> std::io::Result<std::net::TcpListener> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
@@ -167,6 +168,17 @@ pub fn bind_dual_stack(port: u16) -> std::io::Result<std::net::TcpListener> {
     Ok(socket.into())
 }
 
+#[cfg(target_os = "wasi")]
+pub fn bind_dual_stack(_: u16) -> std::io::Result<std::net::TcpListener> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "wasi")]
+fn configure_stream(_: &TcpStream) -> Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+}
+
+#[cfg(not(target_os = "wasi"))]
 fn configure_stream(stream: &TcpStream) -> Result<()> {
     stream.set_nodelay(true)?;
     let sock = socket2::SockRef::from(stream);

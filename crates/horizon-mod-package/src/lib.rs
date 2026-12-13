@@ -28,9 +28,9 @@ pub mod locks;
 pub mod manifest;
 pub mod mixins_tool;
 pub mod mod_list;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod modpack;
-#[cfg(feature = "runtime-process")]
+#[cfg(all(feature = "runtime-process", not(target_os = "wasi")))]
 pub mod output;
 pub mod packages;
 pub mod runtime;

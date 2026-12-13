@@ -45,7 +45,7 @@ impl StartupPackages {
 
     /// Reuse the exact error from the first validation. Only the manifest's
     /// identity is read for diagnostics, never the failed package's contents again.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     pub fn errors<'a>(
         &'a self,
         paths: &'a [PathBuf],
@@ -99,7 +99,7 @@ pub fn content_packages_with_snapshot<'a>(
 }
 
 /// Retains invalid package diagnostics and manifest identities for loader refusals.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub fn package_errors(paths: impl IntoIterator<Item = PathBuf>) -> Vec<(String, String)> {
     paths
         .into_iter()
@@ -110,7 +110,7 @@ pub fn package_errors(paths: impl IntoIterator<Item = PathBuf>) -> Vec<(String, 
         .collect()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 fn refused_id(path: &Path) -> Option<String> {
     use std::io::Read;
 

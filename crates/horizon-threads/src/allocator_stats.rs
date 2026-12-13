@@ -35,6 +35,12 @@ fn in_use(json: &str) -> Option<usize> {
     Some(total)
 }
 
+#[cfg(target_os = "wasi")]
+fn stats_json() -> Option<String> {
+    None
+}
+
+#[cfg(not(target_os = "wasi"))]
 fn stats_json() -> Option<String> {
     // SAFETY: a null buffer asks mimalloc for one of its own, freed below with its `mi_free`.
     let raw = unsafe { libmimalloc_sys::mi_stats_get_json(0, std::ptr::null_mut()) };

@@ -894,7 +894,7 @@ fn write_snapshot(
     let path = dir.join(file_name);
     let tmp = dir.join(format!(
         "{file_name}.tmp-{}-{}",
-        std::process::id(),
+        horizon_core::process_id(),
         NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
     let result = (|| {
