@@ -1,6 +1,12 @@
 // Browser half of the wgpu custom backend. The game worker owns the device,
 // canvas and GPU handles. Releasing a final Arc on a helper worker is allowed
 // when its host forwards the ID back to the game worker.
+export async function requestAdapter() {
+  // On systems with two GPUs the first selection can be unavailable.
+  return await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" })
+    ?? await navigator.gpu?.requestAdapter({ powerPreference: "low-power" });
+}
+
 export async function createGpu({ canvas, memory, release }) {
   if (!canvas) {
     return {
@@ -13,7 +19,7 @@ export async function createGpu({ canvas, memory, release }) {
     };
   }
 
-  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+  const adapter = await requestAdapter();
   if (!adapter) throw new Error("No WebGPU adapter is available for Horizon");
   const context = canvas.getContext("webgpu");
   if (!context) throw new Error("No WebGPU canvas context is available for Horizon");

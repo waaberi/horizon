@@ -1,0 +1,19 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; overflow: hidden; color: #ecedf3; background: #0d0e13; font: 16px system-ui, sans-serif; }
+#game, main { position: fixed; inset: 0; width: 100%; height: 100%; outline: none; }
+#game { display: block; touch-action: none; }
+main { display: grid; place-items: center; text-align: center; background: #0d0e13; }
+main > div { width: min(86vw, 22rem); }
+h1 { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0 0 32px; font-size: 2.4rem; letter-spacing: -.045em; font-weight: 650; }
+progress { display: block; width: 100%; height: 3px; appearance: none; background: #24262f; border: none; overflow: hidden; border-radius: 2px; }
+progress::-webkit-progress-bar { background: #24262f; }
+progress::-webkit-progress-value { background: #9a86ff; }
+progress:indeterminate::after { display: block; content: ''; width: 30%; height: 100%; background: #9a86ff; animation: shuttle 1.2s ease-in-out infinite alternate; }
+@keyframes shuttle { to { transform: translateX(233%); } }
+@media (prefers-reduced-motion: reduce) { progress:indeterminate::after { animation: none; width: 100%; } }
+p { font-size: .9rem; color: #c5c7d1; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+button { border: 1px solid #24262f; background: #16181f; color: inherit; border-radius: 8px; padding: 9px 14px; cursor: pointer; }
+button:focus-visible { outline: 2px solid #9a86ff; }
+button:hover { background: #20222c; }
+#sound { position: fixed; right: 16px; bottom: 16px; }
