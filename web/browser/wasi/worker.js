@@ -1,6 +1,7 @@
 // IndexedDB lives on the file worker too, so writes can complete even when
 // every WebAssembly worker is blocked in fd_sync.
 import { mount } from './files.js';
+import { readAssets } from './resources.js';
 
 let invoke, db, releaseLock, timer, pending;
 let dirty = new Map();
@@ -144,8 +145,9 @@ self.onmessage = async ({ data }) => {
     if (op === 'connect') return connect(data.port);
     if (op === 'mount') {
       const stored = await open(data.database);
+      const assets = await readAssets(progress => postMessage({ progress }));
       invoke = mount({
-        memory: data.memory, assets: data.assets, stored, readFile, changed, flush,
+        memory: data.memory, assets, stored, readFile, changed, flush,
         download: file => postMessage({ file }),
         worldOpen: open => postMessage({ worldOpen: open }),
       });

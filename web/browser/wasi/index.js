@@ -1,7 +1,6 @@
-// All Horizon threads run in dedicated workers. The browser thread only loads
-// assets, passes out filesystem ports and requests flushes on lifecycle events.
+// Each game thread receives a port to the same filesystem worker.
 export async function startFileSystem({
-  memory, assets, database = 'horizon-local', onError = console.error, onDownload,
+  memory, database = 'horizon-local', onError = console.error, onDownload, onProgress,
 }) {
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   const pending = new Map();
@@ -15,7 +14,8 @@ export async function startFileSystem({
     pending.clear();
     onError(failure);
   };
-  worker.onmessage = ({ data: { id, error, file, worldOpen } }) => {
+  worker.onmessage = ({ data: { id, error, file, worldOpen, progress } }) => {
+    if (progress) return onProgress?.(progress);
     if (file) return onDownload?.(file);
     if (worldOpen !== undefined) {
       if (worldOpen) globalThis.addEventListener('beforeunload', warnBeforeLeaving, { signal: lifetime.signal });
@@ -37,7 +37,7 @@ export async function startFileSystem({
     });
   }
   try {
-    await request('mount', { memory, assets, database });
+    await request('mount', { memory, database });
   } catch (error) {
     worker.terminate();
     throw error;
