@@ -80,8 +80,12 @@ export function createWasi({
   function call(op, ...params) {
     Atomics.store(reply, 0, -1);
     port.postMessage([op, ...params]);
-    if (Atomics.wait(reply, 0, -1, 60000) === 'timed-out') {
-      throw new Error(`Filesystem failed to answer ${op}`);
+    // The previous store can be observed before its notify. Such a late
+    // notify must not complete the next call while its reply is still -1.
+    while (Atomics.load(reply, 0) === -1) {
+      if (Atomics.wait(reply, 0, -1, 60000) === 'timed-out') {
+        throw new Error(`Filesystem failed to answer ${op}`);
+      }
     }
     return Atomics.load(reply, 0);
   }

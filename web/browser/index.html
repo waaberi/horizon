@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Horizon</title>
+  <link rel="icon" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+  <canvas id="game" tabindex="0" aria-label="Horizon"></canvas>
+  <main id="loading">
+    <div>
+      <h1><img width="52" height="52" src="./favicon.svg" alt="">Horizon</h1>
+      <progress aria-label="Loading"></progress>
+      <p id="status" role="status">Checking browser support…</p>
+      <button id="reload" hidden>Reload</button>
+    </div>
+  </main>
+  <button id="sound" hidden>Click for sound</button>
+</body>
+</html>

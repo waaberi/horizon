@@ -20,6 +20,7 @@ export async function createAudio() {
     output.connect(context.destination);
     return {
       shared,
+      get suspended() { return context.state !== 'running'; },
       resume() {
         if (context.state !== 'running' && context.state !== 'closed') return context.resume();
       },
