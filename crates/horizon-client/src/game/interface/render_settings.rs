@@ -326,6 +326,12 @@ impl Game<'_> {
                 r.hardware_tier(),
                 &mut self.settings,
             );
+            // WebGPU doesn't expose the machine's RAM. Even on a fast GPU the
+            // client and integrated world share a single 32-bit WASM heap.
+            if cfg!(target_os = "wasi") {
+                self.settings.render_distance = self.settings.render_distance.min(8);
+                self.settings.simulation_distance = self.settings.simulation_distance.min(8);
+            }
             self.settings.save(&Self::options_path());
         }
     }
