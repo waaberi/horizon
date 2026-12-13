@@ -18,6 +18,12 @@ impl ApplicationHandler for Probe {
     fn resumed(&mut self, target: &ActiveEventLoop) {
         let attrs = Window::default_attributes().with_title("Window input ✓");
         self.window = Some(target.create_window(attrs).unwrap());
+        browser::KeyboardShortcuts {
+            plain: vec![KeyCode::Escape],
+            editing: true,
+            ..Default::default()
+        }
+        .publish();
     }
 
     fn window_event(&mut self, target: &ActiveEventLoop, _: WindowId, event: WindowEvent) {

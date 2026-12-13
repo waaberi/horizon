@@ -14,6 +14,7 @@ execFileSync('cargo', [
 ], { stdio: 'inherit' });
 const files = new Map([
   ['/host.js', ['text/javascript', readFileSync(join(root, 'web/browser/window/host.js'))]],
+  ['/keyboard.js', ['text/javascript', readFileSync(join(root, 'web/browser/window/keyboard.js'))]],
   ['/window.wasm', ['application/wasm', readFileSync(join(build, target, 'debug/examples/window.wasm'))]],
   ['/worker.js', ['text/javascript', `
     import { windowImports } from './host.js';

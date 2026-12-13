@@ -25,6 +25,34 @@ New profiles start at up to 8 chunks for rendering and simulation. For a
 longer view, try 16 chunks for rendering while leaving simulation at 8.
 Horizon remembers these settings across launches.
 
+## Fullscreen and shortcuts
+
+Use Horizon's fullscreen key (**F11** by default) or its video setting.
+The browser's own fullscreen command cannot enable the game's keyboard lock.
+In game fullscreen, tap **Esc** to pause, resume or go back. Hold **Esc**
+to leave fullscreen, or use your fullscreen key. On the main title screen
+a single **Esc** leaves fullscreen.
+
+With the default controls, **Left Ctrl+W** sprints forward. Changing Sprint
+or Forward under **Options → Controls → Key Binds** changes which keys the
+game takes. Movement shortcuts stop applying in chat, inventory and menus.
+**Ctrl** plus the configured Drop key still drops a stack in an inventory.
+Text fields keep their editing shortcuts, including normal clipboard paste.
+
+Chromium can request specific physical keys. On Wayland it can also block
+unrelated browser and desktop shortcuts while any key beyond Esc is locked.
+Horizon only requests those extra keys while the relevant modifier is down.
+Use **Right Ctrl** for browser shortcuts with the default controls, or pause
+first. For example, **Right Ctrl+T** opens a tab while playing.
+
+Firefox and Safari versions that implement the fullscreen keyboard lock
+option decide which shortcuts reach the page. If locking is unavailable
+or permission is denied, the browser may still handle Esc or close a tab
+before Horizon receives the key. Keyboard lock support alone does not
+guarantee the browser supports the game's graphics and WebAssembly features.
+
+## Saves and screenshots
+
 Choose **Save and Quit to Title** before closing the tab. Worlds and settings
 live in IndexedDB in that browser profile. Use the same hostname and port
 each time. A different browser, profile, port or `127.0.0.1` has separate
@@ -114,4 +142,5 @@ position and a downloaded screenshot. Pass `--copy` or `--direct` to test
 that display path explicitly.
 
 The component probes in `tools/browser-tests/` check the filesystem, GPU,
-audio and input bridges independently.
+audio and input bridges independently. Run `node tools/browser-tests/keyboard.mjs`
+to check shortcut routing without building the game.

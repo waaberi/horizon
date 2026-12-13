@@ -489,6 +489,8 @@ impl ApplicationHandler for App {
             }
             App::Loading(loading) => {
                 loading.about_to_wait(event_loop);
+                #[cfg(target_os = "wasi")]
+                loading.menu.sync_browser_shortcuts(&loading.settings.keys);
                 if loading.error.is_some() {
                     event_loop.exit();
                     return;
