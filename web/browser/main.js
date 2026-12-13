@@ -72,10 +72,13 @@ async function start() {
   const memory = new WebAssembly.Memory({ initial: 4096, maximum: 65536, shared: true });
   const ids = new Int32Array(new SharedArrayBuffer(4));
   const args = launchArgs(canvasSize(canvas));
+  // Horizon sizes several pools from this count. Up to three terrain jobs
+  // leave headroom for the renderer, simulation, mixer and browser compositor.
+  const cores = Math.min(4, Math.max(2, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
   const env = {
     HOME: '/game', HORIZON_HOME: '/game', XDG_DATA_HOME: '/game', XDG_CONFIG_HOME: '/game',
     HORIZON_INSTANCE_ID: String(crypto.getRandomValues(new Uint32Array(1))[0] || 1),
-    HORIZON_SUBMIT_THREAD: '0', HORIZON_WORKER_THREADS: '2', HORIZON_NO_DATA_FILE: '1',
+    HORIZON_SUBMIT_THREAD: '0', HORIZON_WORKER_THREADS: String(cores), HORIZON_NO_DATA_FILE: '1',
   };
   const workers = new Set();
   let root, detach, stopped = false;

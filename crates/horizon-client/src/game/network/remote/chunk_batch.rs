@@ -13,6 +13,8 @@ pub(in crate::game) struct ChunkBatchSizeCalculator {
     old_samples_weight: u32,
     /// `chunkBatchStartTime`, at construction until the first batch starts.
     started: Instant,
+    #[cfg(any(target_os = "wasi", test))]
+    local_work: std::time::Duration,
 }
 
 impl Default for ChunkBatchSizeCalculator {
@@ -21,6 +23,8 @@ impl Default for ChunkBatchSizeCalculator {
             aggregated_nanos_per_chunk: 2_000_000.0,
             old_samples_weight: 1,
             started: Instant::now(),
+            #[cfg(any(target_os = "wasi", test))]
+            local_work: std::time::Duration::ZERO,
         }
     }
 }
@@ -29,12 +33,30 @@ impl ChunkBatchSizeCalculator {
     /// `onBatchStart`.
     pub(super) fn on_batch_start(&mut self) {
         self.started = Instant::now();
+        #[cfg(any(target_os = "wasi", test))]
+        {
+            self.local_work = std::time::Duration::ZERO;
+        }
+    }
+
+    /// A local browser batch can span several animation frames while its
+    /// decoder runs in parallel. Charge only the time spent applying columns.
+    #[cfg(any(target_os = "wasi", test))]
+    pub(super) fn local_column(&mut self, elapsed: std::time::Duration) {
+        self.local_work += elapsed;
     }
 
     /// `onBatchFinished`: fold this batch's pace into the aggregate, clamped
     /// to a third-to-triple band around it, and answer the desired rate.
     pub(super) fn on_batch_finished(&mut self, batch_size: i32) -> f32 {
         if batch_size > 0 {
+            #[cfg(any(target_os = "wasi", test))]
+            if !self.local_work.is_zero() {
+                self.finish(batch_size, self.local_work.as_nanos() as f64);
+                // Keep the integrated sender's initial nine-column batch as
+                // the ceiling. The frame's insertion budget still applies.
+                return self.desired_chunks_per_tick().min(9.0);
+            }
             let duration = self.started.elapsed().as_nanos() as f64;
             self.finish(batch_size, duration);
         }
@@ -62,6 +84,19 @@ impl ChunkBatchSizeCalculator {
 #[cfg(test)]
 mod tests {
     use super::ChunkBatchSizeCalculator;
+
+    #[test]
+    fn local_columns_in_separate_frames_only_charge_their_insertion_time() {
+        use std::time::Duration;
+        let mut c = ChunkBatchSizeCalculator::default();
+        for _ in 0..8 {
+            c.on_batch_start();
+            c.started -= Duration::from_millis(50);
+            c.local_column(Duration::from_millis(1));
+            c.local_column(Duration::from_millis(3));
+            assert_eq!(c.on_batch_finished(2), 3.5);
+        }
+    }
 
     /// Vanilla's constants worked by hand: a fresh calculator aggregates
     /// 2,000,000 ns per chunk, so it first asks for 7,000,000 / 2,000,000 =

@@ -226,7 +226,12 @@ impl Game<'_> {
                             self.remote_chunk(&p, Some((&format, column)))
                         });
                     }
-                    chunks += started.map_or(Duration::ZERO, |t| t.elapsed());
+                    let elapsed = started.map_or(Duration::ZERO, |t| t.elapsed());
+                    chunks += elapsed;
+                    #[cfg(target_os = "wasi")]
+                    if is_local && let Some(r) = &mut self.remote {
+                        r.chunk_batch.local_column(elapsed);
+                    }
                     continue;
                 }
                 Received::Bundle(..) => {
