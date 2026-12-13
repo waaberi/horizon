@@ -3,10 +3,16 @@
 use std::{
     env, fs,
     io::{Read, Seek, SeekFrom, Write},
+    os::fd::{AsRawFd, RawFd},
     path::Path,
     thread,
     time::{Duration, Instant},
 };
+
+#[link(wasm_import_module = "horizon_files")]
+unsafe extern "C" {
+    fn download(fd: RawFd) -> u32;
+}
 
 fn main() {
     env::set_current_dir("/game").unwrap();
@@ -14,6 +20,16 @@ fn main() {
     assert_eq!(fs::read("/resources/test").unwrap(), b"asset");
     assert!(fs::write("/resources/test", b"overwritten").is_err());
     let mode = env::args().nth(1).unwrap();
+    if mode == "create" {
+        let asset = fs::File::open("/resources/test").unwrap();
+        assert_ne!(unsafe { download(asset.as_raw_fd()) }, 0);
+        fs::create_dir("screenshots").unwrap();
+        fs::write("screenshots/test.png", vec![17; 100_001]).unwrap();
+        let file = fs::File::open("screenshots/test.png").unwrap();
+        assert_eq!(unsafe { download(file.as_raw_fd()) }, 0);
+        // The offered image owns the bytes as they were at capture time.
+        fs::write("screenshots/test.png", b"next image").unwrap();
+    }
     let original = Path::new("saves/Overworld ☁");
     let renamed = Path::new("saves/Renamed");
     if mode == "rename" {

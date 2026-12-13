@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -88,6 +88,15 @@ async function location() {
   return xyz;
 }
 
+async function screenshot() {
+  const download = page.waitForEvent('download', { timeout: 15000 });
+  await page.keyboard.press('F2');
+  const png = readFileSync(await (await download).path());
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(png.readUInt32BE(16), 1280);
+  assert.equal(png.readUInt32BE(20), 720);
+}
+
 try {
   browser = await chromium.launch({
     executablePath: process.env.CHROME_BINARY,
@@ -145,8 +154,9 @@ try {
   const restored = await location();
   console.log('Restored position', restored);
   assert.ok(horizontal(moved, restored) < 0.5, 'Reload did not restore the saved position');
+  await screenshot();
   assert.deepEqual(problems, []);
-  console.log('Offline movement, audio, save and reload passed.');
+  console.log('Offline movement, audio, save, reload and screenshot download passed.');
 } catch (error) {
   if (process.env.KEEP) await page?.screenshot({ path: join(scratch, 'failed.png'), timeout: 5000 }).catch(() => {});
   console.error(problems.slice(0, 5));

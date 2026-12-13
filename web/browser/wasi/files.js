@@ -8,7 +8,7 @@ const READ = 2n, WRITE = 64n, ALL_RIGHTS = (1n << 28n) - 1n;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
-export function mount({ memory, assets, stored, readFile, changed, flush }) {
+export function mount({ memory, assets, stored, readFile, changed, flush, download }) {
   let inode = 0n, nextFd = 4;
   const fds = new Map();
   const now = () => BigInt(Date.now()) * 1000000n;
@@ -195,6 +195,17 @@ export function mount({ memory, assets, stored, readFile, changed, flush }) {
     return flush();
   }
   const ops = {
+    // Only offer completed player exports. Keep large archives out of the
+    // WASM heap and never expose the game's resource directory as a download.
+    download(fd) {
+      const { file, rights } = handle(fd);
+      const { name, parent } = file;
+      if (!(rights & READ) || file.children || parent?.parent !== game) throw NOTCAPABLE;
+      const type = parent.name === 'backups' && name.endsWith('.zip') ? 'application/zip' :
+        parent.name === 'screenshots' && name.endsWith('.png') ? 'image/png' : null;
+      if (!type) throw NOTCAPABLE;
+      download(new File([file.bytes.subarray(0, file.size)], name, { type }));
+    },
     fd_prestat_get(fd, p) {
       if (fd !== 3) throw BADF;
       u32(p, 0);

@@ -11,6 +11,15 @@ const reload = document.querySelector('#reload');
 const sound = document.querySelector('#sound');
 reload.addEventListener('click', () => location.reload());
 
+function download(file) {
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(file);
+  link.href = url;
+  link.download = file.name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function request(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url} failed with HTTP ${response.status}`);
@@ -157,7 +166,7 @@ async function start() {
       request('./game-worker.js').then(r => r.blob()),
     ]);
     module = compiled;
-    fs = await startFileSystem({ memory, assets, onError: stop });
+    fs = await startFileSystem({ memory, assets, onError: stop, onDownload: download });
     url = URL.createObjectURL(script);
     status.textContent = 'Starting the game…';
     const { width, height } = canvasSize(canvas);
