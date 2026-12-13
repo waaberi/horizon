@@ -8,8 +8,8 @@ const READ = 2n, WRITE = 64n, ALL_RIGHTS = (1n << 28n) - 1n;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
-export function mount({ memory, assets, stored, readFile, changed, flush, download }) {
-  let inode = 0n, nextFd = 4;
+export function mount({ memory, assets, stored, readFile, changed, flush, download, worldOpen }) {
+  let inode = 0n, nextFd = 4, worldLocks = 0;
   const fds = new Map();
   const now = () => BigInt(Date.now()) * 1000000n;
   function create(parent, name, type, bytes, mtime = now()) {
@@ -173,6 +173,14 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     u32(result, cursor - start);
     if (write && cursor !== start) {
       touch(file, now(), [Math.min(start, oldSize), cursor]);
+      // SessionLock writes the marker after acquiring it and holds that
+      // descriptor through the final save. Merely listing worlds opens the
+      // same file to test the lock, without writing it.
+      if (file.name === 'session.lock' && !desc.worldLock && file.parent &&
+          file.parent.parent === game.children.get('saves')) {
+        desc.worldLock = true;
+        if (++worldLocks === 1) worldOpen(true);
+      }
       if (flags & (2 | 16)) return flush();
     }
   }
@@ -242,8 +250,12 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     fd_sync: sync,
     fd_datasync: sync,
     fd_close(fd) {
-      const { file, rights } = handle(fd);
+      const { file, rights, worldLock } = handle(fd);
       fds.delete(fd);
+      if (worldLock) return flush().then(() => {
+        if (--worldLocks === 0) worldOpen(false);
+        return 0;
+      });
       // Settings and the offline profile are written with fs::write, which
       // closes without fsync. A reload can kill the worker before pagehide.
       if (file.parent === game && (rights & WRITE)) return flush();

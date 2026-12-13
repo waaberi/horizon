@@ -147,6 +147,7 @@ self.onmessage = async ({ data }) => {
       invoke = mount({
         memory: data.memory, assets: data.assets, stored, readFile, changed, flush,
         download: file => postMessage({ file }),
+        worldOpen: open => postMessage({ worldOpen: open }),
       });
     } else {
       await flush();
