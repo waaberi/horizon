@@ -9,7 +9,6 @@ const loading = document.querySelector('#loading');
 const status = document.querySelector('#status');
 const progress = document.querySelector('progress');
 const reload = document.querySelector('#reload');
-const sound = document.querySelector('#sound');
 reload.addEventListener('click', () => location.reload());
 
 function download(file) {
@@ -68,32 +67,13 @@ async function start() {
   const workers = new Set();
   let root, detach, stopped = false;
   let fs, url;
-  const input = new AbortController();
   const audio = await createAudio();
-  if (audio.shared && audio.suspended) {
-    const enableAudio = async () => {
-      await audio.resume();
-      sound.hidden = true;
-      input.abort();
-    };
-    sound.hidden = false;
-    for (const type of ['pointerdown', 'keydown', 'click']) {
-      window.addEventListener(type, enableAudio, { signal: input.signal, capture: true });
-    }
-    if (navigator.userActivation.hasBeenActive) enableAudio();
-  } else if (!audio.shared) {
-    sound.textContent = 'Audio unavailable';
-    sound.disabled = true;
-    sound.hidden = false;
-  }
   let module;
   const opening = startFileSystem({ memory, onError: stop, onDownload: download, onProgress: showProgress });
   async function stop(error) {
     if (stopped) return;
     stopped = true;
     detach?.();
-    input.abort();
-    sound.hidden = true;
     for (const worker of workers) worker.terminate();
     if (url) URL.revokeObjectURL(url);
     try {

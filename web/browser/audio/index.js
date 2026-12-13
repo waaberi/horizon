@@ -18,13 +18,22 @@ export async function createAudio() {
       console.error('Horizon audio worklet stopped', event);
     };
     output.connect(context.destination);
+    // Autoplay may suspend a new context until the first real input. Do
+    // not wait for that permission or consume the player's first action.
+    const input = new AbortController();
+    const resume = () => {
+      if (context.state !== 'running' && context.state !== 'closed') {
+        context.resume().catch(() => {}); // Retry on the next gesture.
+      }
+    };
+    for (const type of ['pointerdown', 'keydown', 'click']) {
+      window.addEventListener(type, resume, { signal: input.signal, capture: true });
+    }
+    resume();
     return {
       shared,
-      get suspended() { return context.state !== 'running'; },
-      resume() {
-        if (context.state !== 'running' && context.state !== 'closed') return context.resume();
-      },
       async close() {
+        input.abort();
         ring.close();
         output.disconnect();
         if (context.state !== 'closed') await context.close();
@@ -33,7 +42,7 @@ export async function createAudio() {
   } catch (error) {
     await context?.close().catch(() => {});
     console.warn('Horizon could not open browser audio', error);
-    return { shared: null, resume() {}, close() {} };
+    return { shared: null, close() {} };
   }
 }
 

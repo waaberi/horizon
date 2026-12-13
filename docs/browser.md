@@ -13,8 +13,9 @@ Run this from the checkout.
 python3 tools/browser.py serve
 ```
 
-Open [localhost:3000](http://localhost:3000/), click for sound, then choose
-**Singleplayer**. A new profile shows the accessibility welcome screen first.
+Open [localhost:3000](http://localhost:3000/) and choose **Singleplayer**.
+Sound starts automatically, or on the first click or keypress if the browser
+blocks autoplay. A new profile shows the accessibility welcome screen first.
 Click in the world to capture the mouse. Escape pauses the game. Keyboard,
 mouse and standard browser gamepads work through Horizon's input system.
 To wake a gamepad, press a button while the tab has focus.
