@@ -275,9 +275,7 @@ impl DeviceInterface for Device {
     unsafe fn start_graphics_debugger_capture(&self) {}
     unsafe fn stop_graphics_debugger_capture(&self) {}
     fn poll(&self, mode: g::wgt::PollType<u64>) -> Result<g::PollStatus, g::PollError> {
-        if mode.is_wait() {
-            bridge::wait();
-        }
+        bridge::poll(mode.is_wait());
         self.events();
         Ok(if mode.is_wait() {
             g::PollStatus::QueueEmpty

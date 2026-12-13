@@ -75,7 +75,7 @@ fn main() {
         usage: g::BufferUsages::UNIFORM | g::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    queue.write_buffer(&uniform, 256, bytemuck::cast_slice(&[64f32, 64., 1., 1.]));
+    queue.write_buffer(&uniform, 256, bytemuck::cast_slice(&[64f32, 64.]));
     let depth = device.create_texture(&g::TextureDescriptor {
         label: Some("depth"),
         size: frame.texture.size(),
@@ -168,6 +168,18 @@ fn main() {
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
+    // As in gfx/upload.rs, return a staging buffer to the pool only when
+    // WebGPU has finished consuming that submission and the remap succeeded.
+    let staging = device.create_buffer_init(&g::util::BufferInitDescriptor {
+        label: Some("staging"),
+        contents: bytemuck::cast_slice(&[1f32, 1.]),
+        usage: g::BufferUsages::MAP_WRITE | g::BufferUsages::COPY_SRC,
+    });
+    encoder.copy_buffer_to_buffer(&staging, 0, &uniform, 264, 8);
+    let (tx, rx) = std::sync::mpsc::channel();
+    encoder.map_buffer_on_submit(&staging, g::MapMode::Write, .., move |r| {
+        tx.send(r).unwrap()
+    });
     {
         let mut pass = encoder.begin_render_pass(&g::RenderPassDescriptor {
             label: Some("smoke render"),
@@ -211,12 +223,25 @@ fn main() {
         frame.texture.size(),
     );
     queue.submit([encoder.finish()]);
+    let (done, submitted) = std::sync::mpsc::channel();
+    queue.on_submitted_work_done(move || done.send(()).unwrap());
+    // Neither registration should block waiting for a new browser task.
+    assert!(rx.try_recv().is_err() && submitted.try_recv().is_err());
     queue.present(frame);
     if let Some(e) = block_on(scope.pop()) {
         panic!("webgpu validation: {e:?}");
     }
     read.slice(..).map_async(g::MapMode::Read, |r| r.unwrap());
     device.poll(g::PollType::wait_indefinitely()).unwrap();
+    rx.try_recv().unwrap().unwrap();
+    submitted.try_recv().unwrap();
+    staging
+        .slice(..)
+        .get_mapped_range_mut()
+        .unwrap()
+        .slice(..)
+        .copy_from_slice(&[0; 8]);
+    staging.unmap();
     let data = read.slice(..).get_mapped_range().unwrap();
     let pixel = if config.format == g::TextureFormat::Bgra8Unorm {
         [240, 32, 16, 255]

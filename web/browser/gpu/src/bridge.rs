@@ -2,6 +2,8 @@
 //! Descriptors use wgpu's WebGPU-compatible serde names. High-frequency commands
 //! and upload bytes bypass JSON and cross the WebAssembly import boundary directly.
 use serde_json::Value;
+use std::{cell::RefCell, collections::BTreeMap};
+use wgpu::custom::{BoxSubmittedWorkDoneCallback, BufferMapCallback};
 
 #[link(wasm_import_module = "horizon_gpu")]
 unsafe extern "C" {
@@ -15,7 +17,9 @@ unsafe extern "C" {
     fn wait_for_queue();
     fn write_buffer(buffer: u32, offset: f64, data: *const u8, len: usize);
     fn write_texture(msg: *const u8, size: usize, data: *const u8, len: usize);
-    fn map_buffer(buffer: u32, mode: u32, offset: f64, size: usize) -> bool;
+    fn map_buffer(buffer: u32, mode: u32, offset: f64, size: usize) -> u32;
+    fn work_done() -> u32;
+    fn completed() -> i32;
     fn get_range(buffer: u32, offset: f64, size: usize) -> u32;
     fn read_range(range: u32, bytes: *mut u8, size: usize);
     fn write_range(range: u32, bytes: *const u8, size: usize);
@@ -110,26 +114,62 @@ pub(super) fn display() {
     unsafe { present() }
 }
 
-pub(super) fn wait() {
-    // SAFETY: no memory is shared with the host by this call.
-    unsafe { wait_for_queue() }
+// Staging buffers are remapped after each submission. Blocking on every
+// mapAsync would serialize the renderer with the GPU even on ordinary frames.
+// The JS worker queues completed IDs. Only Rust calls back into the game.
+thread_local! {
+    static CALLBACKS: RefCell<BTreeMap<u32, BufferMapCallback>> = const {RefCell::new(BTreeMap::new())};
+}
+
+fn register(id: u32, callback: BufferMapCallback) {
+    CALLBACKS.with_borrow_mut(|callbacks| callbacks.insert(id, callback));
+}
+
+pub(super) fn poll(wait: bool) {
+    if wait {
+        // SAFETY: no memory is shared with the host by this call.
+        unsafe { wait_for_queue() };
+    }
+    loop {
+        // SAFETY: zero ends the list, negative IDs indicate failed maps.
+        let id = unsafe { completed() };
+        if id == 0 {
+            break;
+        }
+        let callback = CALLBACKS
+            .with_borrow_mut(|callbacks| callbacks.remove(&id.unsigned_abs()))
+            .unwrap();
+        callback((id > 0).then_some(()).ok_or(wgpu::BufferAsyncError));
+    }
+}
+
+pub(super) fn on_done(callback: BoxSubmittedWorkDoneCallback) {
+    // SAFETY: a new opaque callback ID is returned synchronously.
+    let id = unsafe { work_done() };
+    register(id, Box::new(move |_| callback()));
 }
 
 impl Handle {
-    pub fn map(&self, mode: wgpu::MapMode, range: std::ops::Range<u64>) -> bool {
+    pub fn map(
+        &self,
+        mode: wgpu::MapMode,
+        range: std::ops::Range<u64>,
+        callback: BufferMapCallback,
+    ) {
         let mode = match mode {
             wgpu::MapMode::Read => 1,
             wgpu::MapMode::Write => 2,
         };
-        // SAFETY: no Wasm pointers cross this suspension.
-        unsafe {
+        // SAFETY: only scalar values cross this call.
+        let id = unsafe {
             map_buffer(
                 self.0,
                 mode,
                 range.start as f64,
                 (range.end - range.start) as usize,
             )
-        }
+        };
+        register(id, callback);
     }
 
     pub fn range(&self, offset: u64, size: usize) -> Handle {
