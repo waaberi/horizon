@@ -5,6 +5,8 @@ export async function startFileSystem({
 }) {
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   const pending = new Map();
+  const lifetime = new AbortController();
+  function warnBeforeLeaving(event) { event.preventDefault(); }
   let sequence = 0;
   let failure;
   worker.onerror = event => {
@@ -13,8 +15,13 @@ export async function startFileSystem({
     pending.clear();
     onError(failure);
   };
-  worker.onmessage = ({ data: { id, error, file } }) => {
+  worker.onmessage = ({ data: { id, error, file, worldOpen } }) => {
     if (file) return onDownload?.(file);
+    if (worldOpen !== undefined) {
+      if (worldOpen) globalThis.addEventListener('beforeunload', warnBeforeLeaving, { signal: lifetime.signal });
+      else globalThis.removeEventListener('beforeunload', warnBeforeLeaving);
+      return;
+    }
     if (id === undefined) return onError(new Error(error));
     const { resolve, reject } = pending.get(id);
     pending.delete(id);
@@ -35,7 +42,6 @@ export async function startFileSystem({
     worker.terminate();
     throw error;
   }
-  const lifetime = new AbortController();
   if (typeof document !== 'undefined') {
     const { signal } = lifetime;
     const checkpoint = () => request('flush').catch(onError);
@@ -53,10 +59,13 @@ export async function startFileSystem({
     },
     flush: () => request('flush'),
     async close() {
-      await request('close');
-      lifetime.abort();
-      failure = new Error('Filesystem closed');
-      worker.terminate();
+      try {
+        await request('close');
+      } finally {
+        lifetime.abort();
+        failure = new Error('Filesystem closed');
+        worker.terminate();
+      }
     },
   };
 }

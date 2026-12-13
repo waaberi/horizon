@@ -97,6 +97,11 @@ async function screenshot() {
   assert.equal(png.readUInt32BE(20), 720);
 }
 
+// Exercise the browser's navigation event without discarding the offline page.
+function canLeave() {
+  return window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+}
+
 try {
   browser = await chromium.launch({
     executablePath: process.env.CHROME_BINARY,
@@ -134,6 +139,7 @@ try {
   page.on('console', m => { if (m.type() === 'error') problems.push(m.text()); });
 
   await enterWorld(false);
+  assert.equal(await page.evaluate(canLeave), false, 'Closing an active world should warn about unsaved changes');
   const start = await location();
   await page.keyboard.press('a', { delay: 950 });
   await page.waitForTimeout(600); // Let walking momentum settle before saving.
@@ -145,6 +151,7 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.pointerLockElement);
   await page.mouse.click(630, 522); // Save and Quit to Title.
+  await page.waitForFunction(canLeave, undefined, { timeout: 30000, polling: 150 });
   await clickUntil(800, 646, () => !document.querySelector('#reload').hidden); // Quit Game.
   assert.equal(await page.locator('#status').textContent(), 'Game closed');
   assert.ok(await page.evaluate(() => window.heardAudio), 'Audio output stayed silent');

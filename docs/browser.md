@@ -28,8 +28,9 @@ Choose **Save and Quit to Title** before closing the tab. Worlds and settings
 live in IndexedDB in that browser profile. Use the same hostname and port
 each time. A different browser, profile, port or `127.0.0.1` has separate
 saves. Keep one game tab open per profile and origin. Private browsing and
-clearing site data can erase worlds. Closing a tab mid-game can lose changes
-that haven't reached the game's save system.
+clearing site data can erase worlds. While a world is open, Horizon asks
+the browser to warn before leaving. Closing the tab mid-game can still
+lose changes since the last save.
 
 Press **F2** to download a PNG screenshot. To keep a copy of a world outside
 the browser, choose **Singleplayer**, select the world, then choose
