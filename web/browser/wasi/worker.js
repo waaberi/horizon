@@ -9,6 +9,30 @@ let dirty = new Map();
 const PAGE = 65536;
 const describe = error => error.stack || error.message || String(error);
 
+function records(range) {
+  return new Promise((resolve, reject) => {
+    const request = db.transaction('files').objectStore('files').getAll(range);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+}
+
+const tail = path => IDBKeyRange.bound([path, 1], [path, Infinity]);
+
+async function readFile({ path, bytes, size }) {
+  const pages = await records(tail(path));
+  const full = new Uint8Array(size);
+  full.set(bytes);
+  let offset = bytes.length;
+  for (const page of pages) {
+    if (page.path[1] * PAGE !== offset) throw Error('Missing page in ' + path);
+    full.set(page.bytes, offset);
+    offset += page.bytes.length;
+  }
+  if (offset !== size) throw Error('Incomplete file: ' + path);
+  return full;
+}
+
 async function open(database) {
   if (!database) return [];
   // WASI doesn't offer native file locks. Hold the whole browser profile
@@ -28,27 +52,9 @@ async function open(database) {
     request.onerror = () => reject(request.error);
     request.onsuccess = () => resolve(request.result);
   });
-  const records = await new Promise((resolve, reject) => {
-    const request = db.transaction('files').objectStore('files').getAll();
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
-  });
-  // IndexedDB orders string keys (file records) before array keys (pages).
-  const entries = new Map();
-  for (const record of records) {
-    const { path, bytes, size } = record;
-    if (Array.isArray(path)) {
-      const [name, page] = path;
-      entries.get(name).bytes.set(bytes, page * PAGE);
-    } else {
-      if (size > PAGE) {
-        record.bytes = new Uint8Array(size);
-        record.bytes.set(bytes);
-      }
-      entries.set(path, record);
-    }
-  }
-  return entries.values();
+  // String keys hold metadata and the first page. Array keys sort after all
+  // strings. Leave large regions in IndexedDB until the game opens them.
+  return records(IDBKeyRange.upperBound([], true));
 }
 
 function changed(path, file, range) {
@@ -81,7 +87,7 @@ async function flush() {
     tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     try {
       for (const [path, { file, pages }] of batch) {
-        if (!pages) files.delete(IDBKeyRange.bound([path, 1], [path, Infinity]));
+        if (!pages) files.delete(tail(path));
         if (!file) {
           files.delete(path);
           continue;
@@ -138,7 +144,7 @@ self.onmessage = async ({ data }) => {
     if (op === 'connect') return connect(data.port);
     if (op === 'mount') {
       const stored = await open(data.database);
-      invoke = mount({ memory: data.memory, assets: data.assets, stored, changed, flush });
+      invoke = mount({ memory: data.memory, assets: data.assets, stored, readFile, changed, flush });
     } else {
       await flush();
       if (op === 'close') {
