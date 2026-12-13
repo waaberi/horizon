@@ -1,0 +1,25 @@
+[package]
+name = "horizon-webgpu"
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+wgpu = { version = "=30.0.2", default-features = false, features = ["custom", "std", "parking_lot", "wgsl", "naga-ir", "serde", "fragile-send-sync-non-atomic-wasm"] }
+naga = { version = "30.0.1", features = ["wgsl-out"] }
+serde_json = "1"
+
+[dev-dependencies]
+bytemuck = "1"
+pollster = "0.4"
+
+[[example]]
+name = "gpu"
+path = "../../../tools/browser-tests/gpu.rs"
+
+[workspace]
+
+[patch.crates-io]
+naga = { path = "../../../third_party/naga" }
+wgpu-hal = { path = "../../../third_party/wgpu-hal" }

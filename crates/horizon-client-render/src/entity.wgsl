@@ -373,12 +373,12 @@ fn entity_color(in: Out, front: bool) -> vec4<f32> {
         // 33: a translucent item with the glint.
         // Enchantment glint: item.fsh's GLINT path, sampled from
         // enchanted_glint_item at the `GLINT_TEXTURING` UV.
-        color = glint_over(color, textureSample(glint_tex, glint_sampler, in.glint_uv));
+        color = glint_over(color, textureSampleLevel(glint_tex, glint_sampler, in.glint_uv, 0.0));
     } else if in.overlay == 36u {
         // Enchanted armour (mobs::render::ARMOR_GLINT): enchanted_glint_armor at the scrolling model UV.
         color = glint_over(
             color,
-            textureSample(glint_armor_tex, glint_sampler, armor_glint_uv(in.glint_uv)),
+            textureSampleLevel(glint_armor_tex, glint_sampler, armor_glint_uv(in.glint_uv), 0.0),
         );
     }
     let f = max(linear_fog(in.fog_distance.x, globals.fog.x, globals.fog.y),
@@ -411,7 +411,7 @@ fn shadow_color(in: Out) -> vec4<f32> {
 fn hdr_entity_mark(in: Out) -> f32 {
     var uv = in.uv;
     if in.overlay == 6u { uv.y = in.wrap.x + fract(in.uv.y) * in.wrap.y; }
-    let texel = textureSample(atlas, atlas_sampler, uv);
+    let texel = textureSampleLevel(atlas, atlas_sampler, uv, 0.0);
     // What gives no light stays unmarked.
     if texel.a < 0.1 || in.tier == 0u { return 1.0; }
     // Fog hides a light source as it hides everything else.
@@ -430,7 +430,7 @@ fn celestial_color(in: Out) -> vec4<f32> {
                       linear_fog(in.fog_distance.y, globals.fog.z, globals.fog.w));
         return in.color * (1.0 - fog);
     }
-    let color = textureSample(atlas, atlas_sampler, in.uv) * in.color * in.light_color;
+    let color = textureSampleLevel(atlas, atlas_sampler, in.uv, 0.0) * in.color * in.light_color;
     if in.overlay == 45u {
         // An additive particle (mod `ParticleBlend::Additive` or Polytone `additive_translucent`):
         // the fog over its colour, as vanilla's particle.fsh, under the additive blend (no alpha
@@ -570,7 +570,7 @@ fn weather_double_plus_float(base: vec2<u32>, delta: f32) -> f32 {
     }
     let e = max(be, de);
     // Leading significand bit at 61, with room for addition and guard bits.
-    var a = vec2(base.x << 9u, ((base.y & 0xfffffu) | 0x100000u) << 9u | (base.x >> 23u));
+    var a = vec2(base.x << 9u, (((base.y & 0xfffffu) | 0x100000u) << 9u) | (base.x >> 23u));
     var b = vec2(0u, dm << 6u);
     a = weather_shr_jam(a, u32(e - be));
     b = weather_shr_jam(b, u32(e - de));

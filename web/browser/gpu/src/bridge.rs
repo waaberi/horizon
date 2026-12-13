@@ -1,0 +1,239 @@
+//! Each Rust handle owns one entry in the rendering worker's JS object table.
+//! Descriptors use wgpu's WebGPU-compatible serde names. High-frequency commands
+//! and upload bytes bypass JSON and cross the WebAssembly import boundary directly.
+use serde_json::Value;
+
+#[link(wasm_import_module = "horizon_gpu")]
+unsafe extern "C" {
+    fn invoke(target: u32, msg: *const u8, len: usize) -> u32;
+    fn release(id: u32);
+    fn info(output: *mut u8, capacity: usize) -> usize;
+    fn pending() -> bool;
+    fn event(output: *mut u8, capacity: usize) -> usize;
+    fn pop_error(output: *mut u8, capacity: usize) -> usize;
+    fn compilation_info(shader: u32, output: *mut u8, capacity: usize) -> usize;
+    fn wait_for_queue();
+    fn write_buffer(buffer: u32, offset: f64, data: *const u8, len: usize);
+    fn write_texture(msg: *const u8, size: usize, data: *const u8, len: usize);
+    fn map_buffer(buffer: u32, mode: u32, offset: f64, size: usize) -> bool;
+    fn get_range(buffer: u32, offset: f64, size: usize) -> u32;
+    fn read_range(range: u32, bytes: *mut u8, size: usize);
+    fn write_range(range: u32, bytes: *const u8, size: usize);
+    fn submit(ids: *const u32, count: usize) -> u32;
+    fn present();
+    fn bind_group(pass: u32, index: u32, group: u32, offsets: *const u32, count: usize);
+    fn pipeline(pass: u32, pipeline: u32);
+    fn vertex(pass: u32, slot: u32, buffer: u32, offset: f64, size: f64);
+    fn index(pass: u32, buffer: u32, wide: bool, offset: f64, size: f64);
+    fn draw(pass: u32, count: u32, instances: u32, first: u32, first_instance: u32);
+    fn draw_indexed(
+        pass: u32,
+        count: u32,
+        instances: u32,
+        first: u32,
+        base: i32,
+        first_instance: u32,
+    );
+    fn indirect(pass: u32, buffer: u32, offset: f64, count: u32, indexed: bool);
+    fn scissor(pass: u32, x: u32, y: u32, width: u32, height: u32);
+    fn viewport(pass: u32, x: f32, y: f32, width: f32, height: f32, near: f32, far: f32);
+    fn end(pass: u32);
+    fn copy(encoder: u32, src: u32, from: f64, dest: u32, to: f64, size: f64);
+}
+
+#[derive(Debug)]
+pub(super) struct Handle(pub u32);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            // SAFETY: wgpu owns the handle until its last clone is dropped.
+            unsafe { release(self.0) };
+        }
+    }
+}
+
+pub(super) fn call(target: u32, args: Value) -> Handle {
+    let bytes = serde_json::to_vec(&args).unwrap();
+    // SAFETY: invoke reads the message synchronously, without retaining its address.
+    Handle(unsafe { invoke(target, bytes.as_ptr(), bytes.len()) })
+}
+
+// The response helpers use JSPI for error scopes and shader diagnostics. The Rust
+// future is ready once the Wasm stack resumes, including for pollster callers.
+fn response(write: impl FnOnce(*mut u8, usize) -> usize) -> String {
+    let mut bytes = vec![0; 65536];
+    let n = write(bytes.as_mut_ptr(), bytes.len());
+    bytes.truncate(n);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+pub(super) fn capabilities() -> Value {
+    // SAFETY: the worker copies up to len bytes and returns the number written.
+    let data = response(|ptr, len| unsafe { info(ptr, len) });
+    serde_json::from_str(&data).expect("invalid GPU capabilities")
+}
+
+pub(super) fn next_event() -> Option<String> {
+    // SAFETY: no callback re-enters Wasm and event respects the length.
+    unsafe { pending().then(|| response(|ptr, len| event(ptr, len))) }
+}
+
+pub(super) fn error_scope() -> String {
+    // SAFETY: the output allocation lives across suspension.
+    response(|ptr, len| unsafe { pop_error(ptr, len) })
+}
+
+pub(super) fn diagnostics(shader: u32) -> String {
+    // SAFETY: the output allocation lives across suspension.
+    response(|ptr, len| unsafe { compilation_info(shader, ptr, len) })
+}
+
+pub(super) fn upload_buffer(buffer: u32, offset: u64, data: &[u8]) {
+    // SAFETY: writeBuffer copies data before returning.
+    unsafe { write_buffer(buffer, offset as f64, data.as_ptr(), data.len()) }
+}
+
+pub(super) fn upload_texture(args: Value, data: &[u8]) {
+    let msg = serde_json::to_vec(&args).unwrap();
+    // SAFETY: the worker decodes the message and copies the data in this call.
+    unsafe { write_texture(msg.as_ptr(), msg.len(), data.as_ptr(), data.len()) }
+}
+
+pub(super) fn send(ids: &[u32]) -> u64 {
+    // SAFETY: the worker reads the slice while all command buffers are live.
+    unsafe { submit(ids.as_ptr(), ids.len()) as u64 }
+}
+
+pub(super) fn display() {
+    // SAFETY: no memory is shared with the host by this call.
+    unsafe { present() }
+}
+
+pub(super) fn wait() {
+    // SAFETY: no memory is shared with the host by this call.
+    unsafe { wait_for_queue() }
+}
+
+impl Handle {
+    pub fn map(&self, mode: wgpu::MapMode, range: std::ops::Range<u64>) -> bool {
+        let mode = match mode {
+            wgpu::MapMode::Read => 1,
+            wgpu::MapMode::Write => 2,
+        };
+        // SAFETY: no Wasm pointers cross this suspension.
+        unsafe {
+            map_buffer(
+                self.0,
+                mode,
+                range.start as f64,
+                (range.end - range.start) as usize,
+            )
+        }
+    }
+
+    pub fn range(&self, offset: u64, size: usize) -> Handle {
+        // SAFETY: the result is an opaque ID, not a pointer into GPU memory.
+        Handle(unsafe { get_range(self.0, offset as f64, size) })
+    }
+
+    pub fn read(&self, bytes: &mut [u8]) {
+        // SAFETY: read_range writes at most bytes.len() bytes.
+        unsafe { read_range(self.0, bytes.as_mut_ptr(), bytes.len()) }
+    }
+
+    pub fn write(&self, bytes: &[u8]) {
+        // SAFETY: the worker copies the entire range synchronously.
+        unsafe { write_range(self.0, bytes.as_ptr(), bytes.len()) }
+    }
+
+    pub fn bind(&self, index: u32, group: u32, offsets: &[u32]) {
+        // SAFETY: the worker copies the offsets before returning.
+        unsafe { bind_group(self.0, index, group, offsets.as_ptr(), offsets.len()) }
+    }
+
+    // The remaining imports pass only numeric arguments, never pointers.
+    pub fn set_pipeline(&self, id: u32) {
+        unsafe { pipeline(self.0, id) }
+    }
+    pub fn vertex(&self, slot: u32, id: u32, offset: u64, size: Option<wgpu::BufferSize>) {
+        unsafe {
+            vertex(
+                self.0,
+                slot,
+                id,
+                offset as f64,
+                size.map_or(0., |s| s.get() as f64),
+            )
+        }
+    }
+    pub fn index(
+        &self,
+        id: u32,
+        fmt: wgpu::IndexFormat,
+        offset: u64,
+        size: Option<wgpu::BufferSize>,
+    ) {
+        unsafe {
+            index(
+                self.0,
+                id,
+                fmt == wgpu::IndexFormat::Uint32,
+                offset as f64,
+                size.map_or(0., |s| s.get() as f64),
+            )
+        }
+    }
+    pub fn draw(&self, vertices: std::ops::Range<u32>, instances: std::ops::Range<u32>) {
+        unsafe {
+            draw(
+                self.0,
+                vertices.end - vertices.start,
+                instances.end - instances.start,
+                vertices.start,
+                instances.start,
+            )
+        }
+    }
+    pub fn indexed(
+        &self,
+        indices: std::ops::Range<u32>,
+        base: i32,
+        instances: std::ops::Range<u32>,
+    ) {
+        unsafe {
+            draw_indexed(
+                self.0,
+                indices.end - indices.start,
+                instances.end - instances.start,
+                indices.start,
+                base,
+                instances.start,
+            )
+        }
+    }
+    pub fn indirect(&self, buffer: u32, offset: u64, count: u32, indexed: bool) {
+        unsafe { indirect(self.0, buffer, offset as f64, count, indexed) }
+    }
+    pub fn scissor(&self, x: u32, y: u32, w: u32, h: u32) {
+        unsafe { scissor(self.0, x, y, w, h) }
+    }
+    pub fn viewport(&self, x: f32, y: f32, w: f32, h: f32, near: f32, far: f32) {
+        unsafe { viewport(self.0, x, y, w, h, near, far) }
+    }
+    pub fn end(&self) {
+        unsafe { end(self.0) }
+    }
+    pub fn copy(&self, src: u32, start: u64, dest: u32, to: u64, size: Option<u64>) {
+        unsafe {
+            copy(
+                self.0,
+                src,
+                start as f64,
+                dest,
+                to as f64,
+                size.map_or(-1., |s| s as f64),
+            )
+        }
+    }
+}
