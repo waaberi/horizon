@@ -42,7 +42,8 @@ try {
       const module = await WebAssembly.compileStreaming(fetch('/guest.wasm'));
       const memory = new WebAssembly.Memory({ initial: 64, maximum: 65536, shared: true });
       const assets = new Map([['test', new TextEncoder().encode('asset')]]);
-      const options = { memory, assets, database: 'wasi-fixture' };
+      const downloads = [];
+      const options = { memory, assets, database: 'wasi-fixture', onDownload: file => downloads.push(file) };
       const fs = await startFileSystem(options);
       const workers = [];
       try {
@@ -70,6 +71,14 @@ try {
           };
           start();
         });
+        if (mode === 'create') {
+          await fs.flush();
+          const [image] = downloads;
+          if (downloads.length !== 1 || image.name !== 'test.png' || image.type !== 'image/png' ||
+              image.size !== 100001 || !(await image.bytes()).every(byte => byte === 17)) {
+            throw Error('Invalid screenshot download');
+          }
+        }
       } finally {
         for (const worker of workers) worker.terminate();
         // The first page goes away without an explicit flush, like a reload.

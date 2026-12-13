@@ -144,7 +144,10 @@ self.onmessage = async ({ data }) => {
     if (op === 'connect') return connect(data.port);
     if (op === 'mount') {
       const stored = await open(data.database);
-      invoke = mount({ memory: data.memory, assets: data.assets, stored, readFile, changed, flush });
+      invoke = mount({
+        memory: data.memory, assets: data.assets, stored, readFile, changed, flush,
+        download: file => postMessage({ file }),
+      });
     } else {
       await flush();
       if (op === 'close') {

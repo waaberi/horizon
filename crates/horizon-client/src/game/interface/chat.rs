@@ -2495,6 +2495,10 @@ impl Game<'_> {
         let message = match result {
             Ok(_) => {
                 log::info!("Saved screenshot to {}", path.display());
+                #[cfg(target_os = "wasi")]
+                if let Err(error) = winit::platform::browser::download(&path) {
+                    log::warn!("Couldn't download screenshot: {error}");
+                }
                 message.unwrap_or_else(|| screenshot_saved_line(&path, None))
             }
             Err(e) => Text::translate("screenshot.failure", &[Text::literal(e.clone())]),

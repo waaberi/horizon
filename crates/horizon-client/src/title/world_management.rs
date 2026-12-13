@@ -210,7 +210,13 @@ pub fn backup(saves: &Path, folder: &str) -> crate::Result<(PathBuf, u64)> {
         Ok(zip.finish()?.metadata()?.len())
     })();
     match result {
-        Ok(bytes) => Ok((path, bytes)),
+        Ok(bytes) => {
+            #[cfg(target_os = "wasi")]
+            if let Err(error) = winit::platform::browser::download(&path) {
+                log::warn!("Couldn't download world backup: {error}");
+            }
+            Ok((path, bytes))
+        }
         Err(e) => {
             let _ = fs::remove_file(path);
             Err(e)

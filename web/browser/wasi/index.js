@@ -1,7 +1,7 @@
 // All Horizon threads run in dedicated workers. The browser thread only loads
 // assets, passes out filesystem ports and requests flushes on lifecycle events.
 export async function startFileSystem({
-  memory, assets, database = 'horizon-local', onError = console.error,
+  memory, assets, database = 'horizon-local', onError = console.error, onDownload,
 }) {
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   const pending = new Map();
@@ -13,7 +13,8 @@ export async function startFileSystem({
     pending.clear();
     onError(failure);
   };
-  worker.onmessage = ({ data: { id, error } }) => {
+  worker.onmessage = ({ data: { id, error, file } }) => {
+    if (file) return onDownload?.(file);
     if (id === undefined) return onError(new Error(error));
     const { resolve, reject } = pending.get(id);
     pending.delete(id);
@@ -191,5 +192,6 @@ export function createWasi({
   return {
     wasi_snapshot_preview1: wasi,
     wasi: { 'thread-spawn': spawn ?? (() => -1) },
+    horizon_files: { download: fd => call('download', fd) },
   };
 }
