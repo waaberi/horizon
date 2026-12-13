@@ -90,7 +90,6 @@ try {
     const audio = await createAudio();
     try {
       if (!audio.shared) throw Error('Could not start Web Audio');
-      await audio.resume();
       await write(audio.shared);
       await write(audio.shared);
     } finally { await audio.close(); }
