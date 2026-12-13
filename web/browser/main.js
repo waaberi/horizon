@@ -121,12 +121,15 @@ async function start() {
     worker.onerror = e => stop(new Error(e.message || 'A game worker stopped'));
     worker.onmessage = ({ data }) => {
       if (stopped || data.horizonWindow) return;
-      if (data.image) {
-        const { image, width } = data;
+      if (data.pixels) {
+        const { pixels, width, stride } = data;
+        // The buffer includes WebGPU row padding. Clip it to this frame's
+        // actual width, including while an older frame is finishing a resize.
+        const image = new ImageData(pixels, stride);
         if (canvas.width !== width) canvas.width = width;
         if (canvas.height !== image.height) canvas.height = image.height;
         canvas.getContext('2d', { alpha: false, willReadFrequently: true }).putImageData(image, 0, 0);
-        worker.postMessage({ recycle: image }, [image.data.buffer]);
+        worker.postMessage({ recycle: pixels }, [pixels.buffer]);
       } else if (data.spawn) spawn(data.spawn);
       else if (data.gpuRelease !== undefined) root.postMessage(data);
       else if (data.frame) {
