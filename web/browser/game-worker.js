@@ -18,20 +18,33 @@ async function run({ module, memory, ids, port, canvas, args, env, shared, tid, 
     stderr: line => console.info(line),
   });
   const window = windowImports({ memory, canvas });
-  const gpu = await createGpu({ memory, canvas, release: id => postMessage({ gpuRelease: id }) });
+  const displayed = [];
+  function display(image, width) {
+    return new Promise(resolve => {
+      displayed.push(resolve);
+      postMessage({ image, width }, [image.data.buffer]);
+    });
+  }
+  const gpu = await createGpu({
+    memory, canvas, release: id => postMessage({ gpuRelease: id }),
+    display: canvas?.copy ? display : undefined,
+  });
   if (canvas) {
     addEventListener('message', ({ data }) => {
       if (data.gpuRelease !== undefined) gpu.horizon_gpu.release(data.gpuRelease);
+      if (data.recycle) displayed.shift()(data.recycle);
     });
     const present = gpu.horizon_gpu.present;
-    let started = false;
-    gpu.horizon_gpu.present = () => {
-      present();
-      if (!started) {
-        started = true;
-        postMessage({ frame: true });
-      }
-    };
+    let previous;
+    gpu.horizon_gpu.present = new WebAssembly.Suspending(async () => {
+      // FIFO on native limits the queue depth. requestAnimationFrame alone
+      // doesn't, especially when the GPU is slower than the monitor.
+      const current = present();
+      current.catch(error => postMessage({ error: String(error) }));
+      await (previous ?? current);
+      if (!previous) postMessage({ frame: true });
+      previous = current;
+    });
   }
   const instance = await WebAssembly.instantiate(module, {
     ...wasi, ...gpu, ...audioImports({ memory, shared }),
