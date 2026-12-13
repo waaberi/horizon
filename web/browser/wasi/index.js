@@ -1,0 +1,191 @@
+// All Horizon threads run in dedicated workers. The browser thread only loads
+// assets, passes out filesystem ports and requests flushes on lifecycle events.
+export async function startFileSystem({
+  memory, assets, database = 'horizon-local', onError = console.error,
+}) {
+  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  const pending = new Map();
+  let sequence = 0;
+  let failure;
+  worker.onerror = event => {
+    failure = new Error(event.message || 'Filesystem worker stopped');
+    for (const { reject } of pending.values()) reject(failure);
+    pending.clear();
+    onError(failure);
+  };
+  worker.onmessage = ({ data: { id, error } }) => {
+    if (id === undefined) return onError(new Error(error));
+    const { resolve, reject } = pending.get(id);
+    pending.delete(id);
+    if (error) reject(new Error(error));
+    else resolve();
+  };
+  function request(op, params = {}) {
+    return new Promise((resolve, reject) => {
+      if (failure) return reject(failure);
+      const id = ++sequence;
+      pending.set(id, { resolve, reject });
+      worker.postMessage({ id, op, ...params });
+    });
+  }
+  try {
+    await request('mount', { memory, assets, database });
+  } catch (error) {
+    worker.terminate();
+    throw error;
+  }
+  const lifetime = new AbortController();
+  if (typeof document !== 'undefined') {
+    const { signal } = lifetime;
+    const checkpoint = () => request('flush').catch(onError);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) checkpoint();
+    }, { signal });
+    window.addEventListener('pagehide', checkpoint, { signal });
+  }
+  return {
+    connect() {
+      if (failure) throw failure;
+      const { port1, port2 } = new MessageChannel();
+      worker.postMessage({ op: 'connect', port: port1 }, [port1]);
+      return port2;
+    },
+    flush: () => request('flush'),
+    async close() {
+      await request('close');
+      lifetime.abort();
+      failure = new Error('Filesystem closed');
+      worker.terminate();
+    },
+  };
+}
+
+export class WasiExit extends Error {
+  constructor(code) {
+    super(`WASI exit ${code}`);
+    this.code = code;
+  }
+}
+
+// Preview 1 layouts use 32-bit pointers and little-endian fields. WebAssembly
+// passes i32 as signed, even if a pointer is in the upper half of 4 GiB.
+export function createWasi({
+  memory, port, args = ['horizon-client'], env = {}, spawn,
+  stdout = console.log, stderr = console.error,
+}) {
+  const reply = new Int32Array(new SharedArrayBuffer(8));
+  port.postMessage(reply);
+  // One synchronous call in flight per thread. The file worker can read and
+  // write the guest buffers directly while the caller sleeps.
+  function call(op, ...params) {
+    Atomics.store(reply, 0, -1);
+    port.postMessage([op, ...params]);
+    if (Atomics.wait(reply, 0, -1, 60000) === 'timed-out') {
+      throw new Error(`Filesystem failed to answer ${op}`);
+    }
+    return Atomics.load(reply, 0);
+  }
+  function strings(values) {
+    const encoder = new TextEncoder();
+    const list = values.map(value => encoder.encode(value + '\0'));
+    return {
+      sizes(count, total) {
+        const view = new DataView(memory.buffer);
+        view.setUint32(count >>> 0, list.length, true);
+        view.setUint32(total >>> 0, list.reduce((n, bytes) => n + bytes.length, 0), true);
+        return 0;
+      },
+      get(ptr, dest) {
+        const bytes = new Uint8Array(memory.buffer);
+        const view = new DataView(bytes.buffer);
+        for (const item of list) {
+          view.setUint32(ptr >>> 0, dest, true);
+          bytes.set(item, dest >>> 0);
+          ptr += 4;
+          dest += item.length;
+        }
+        return 0;
+      },
+    };
+  }
+  const argv = strings(args);
+  const environ = strings(Object.entries(env).map(([key, value]) => key + '=' + value));
+  const output = [null, stdout, stderr].map(write => ({ write, decoder: new TextDecoder(), line: '' }));
+  // Include timeOrigin: each worker's performance.now() has its own epoch.
+  const epoch = BigInt(Math.round(performance.timeOrigin * 1e3)) * 1000n;
+  const now = id => id === 0 ? BigInt(Date.now()) * 1000000n
+    : epoch + BigInt(Math.floor(performance.now() * 1e6));
+  const wasi = {
+    args_get: argv.get, args_sizes_get: argv.sizes,
+    environ_get: environ.get, environ_sizes_get: environ.sizes,
+    clock_res_get(id, ptr) {
+      new DataView(memory.buffer).setBigUint64(ptr >>> 0, id === 0 ? 1000000n : 5000n, true);
+      return 0;
+    },
+    clock_time_get(id, _precision, ptr) {
+      new DataView(memory.buffer).setBigUint64(ptr >>> 0, now(id), true);
+      return 0;
+    },
+    random_get(ptr, size) {
+      const dest = new Uint8Array(memory.buffer, ptr >>> 0, size >>> 0);
+      for (let i = 0; i < dest.length; i += 65536) {
+        dest.set(crypto.getRandomValues(new Uint8Array(Math.min(dest.length - i, 65536))), i);
+      }
+      return 0;
+    },
+    // Rust's thread::sleep issues one clock subscription. File descriptors
+    // for network sockets and stdin are never polled by the single-player game.
+    poll_oneoff(input, output, count, written) {
+      const view = new DataView(memory.buffer);
+      const src = input >>> 0, out = output >>> 0;
+      if (count !== 1 || view.getUint8(src + 8) !== 0) return 58; // NOTSUP
+      const clock = view.getUint32(src + 16, true);
+      const ns = view.getBigUint64(src + 24, true);
+      const absolute = view.getUint16(src + 40, true) & 1;
+      const remaining = absolute ? ns - now(clock) : ns;
+      // A late filesystem notification on index 0 must not wake a timer.
+      if (remaining > 0n) Atomics.wait(reply, 1, 0, Number(remaining) / 1e6);
+      view.setBigUint64(out, view.getBigUint64(src, true), true);
+      view.setBigUint64(out + 8, 0n, true);
+      view.setUint32(written >>> 0, 1, true);
+      return 0;
+    },
+    sched_yield: () => 0,
+    proc_exit(code) {
+      for (const stream of output) if (stream.line) stream.write(stream.line);
+      throw new WasiExit(code);
+    },
+    fd_write(fd, iovs, count, written) {
+      if (fd !== 1 && fd !== 2) return call('fd_write', fd, iovs, count, written);
+      const stream = output[fd];
+      const view = new DataView(memory.buffer);
+      let total = 0;
+      for (let i = 0; i < count; i++) {
+        const at = (iovs >>> 0) + 8 * i;
+        const ptr = view.getUint32(at, true), len = view.getUint32(at + 4, true);
+        const bytes = new Uint8Array(view.buffer, ptr, len);
+        stream.line += stream.decoder.decode(bytes.slice(), { stream: true });
+        total += len;
+      }
+      const lines = stream.line.split('\n');
+      stream.line = lines.pop();
+      for (const line of lines) stream.write(line);
+      view.setUint32(written >>> 0, total, true);
+      return 0;
+    },
+  };
+  for (const op of [
+    'fd_advise', 'fd_allocate', 'fd_close', 'fd_datasync', 'fd_fdstat_get',
+    'fd_fdstat_set_flags', 'fd_filestat_get', 'fd_filestat_set_size', 'fd_filestat_set_times',
+    'fd_pread', 'fd_prestat_get', 'fd_prestat_dir_name', 'fd_pwrite', 'fd_read',
+    'fd_readdir', 'fd_seek', 'fd_sync', 'fd_tell', 'path_create_directory',
+    'path_filestat_get', 'path_filestat_set_times', 'path_open', 'path_readlink',
+    'path_remove_directory', 'path_rename', 'path_unlink_file',
+  ]) wasi[op] = (...params) => call(op, ...params);
+  for (const op of ['sock_accept', 'sock_recv', 'sock_send', 'sock_shutdown', 'path_link',
+    'path_symlink', 'fd_renumber', 'fd_fdstat_set_rights', 'proc_raise']) wasi[op] = () => 58;
+  return {
+    wasi_snapshot_preview1: wasi,
+    wasi: { 'thread-spawn': spawn ?? (() => -1) },
+  };
+}
