@@ -13,14 +13,30 @@ fn main() {
     assert_eq!(env::current_dir().unwrap(), Path::new("/game"));
     assert_eq!(fs::read("/resources/test").unwrap(), b"asset");
     assert!(fs::write("/resources/test", b"overwritten").is_err());
-    let world = Path::new("saves/Overworld ☁");
+    let mode = env::args().nth(1).unwrap();
+    let original = Path::new("saves/Overworld ☁");
+    let renamed = Path::new("saves/Renamed");
+    if mode == "rename" {
+        // Move a closed world without first reading any of its regions.
+        assert_eq!(
+            original.join("region.mca").metadata().unwrap().len(),
+            1_048_576
+        );
+        fs::rename(original, renamed).unwrap();
+        return;
+    }
+    let world = if mode == "resume" { renamed } else { original };
     let level = world.join("level.dat");
     let region = world.join("region.mca");
-    if env::args().nth(1).as_deref() == Some("resume") {
+    if mode == "resume" {
+        assert!(!original.exists());
         assert_eq!(fs::read("options.txt").unwrap(), b"music:0.75");
         assert_eq!(fs::read(&level).unwrap(), b"new");
         assert_eq!(fs::read_dir(world).unwrap().count(), 2);
+        let other = region.clone();
+        let reader = thread::spawn(move || fs::read(other).unwrap());
         let bytes = fs::read(&region).unwrap();
+        assert_eq!(reader.join().unwrap(), bytes);
         assert_eq!(bytes.len(), 1_048_576);
         assert_eq!(&bytes[8190..8196], b"header");
         assert_eq!(bytes[262144], 7);

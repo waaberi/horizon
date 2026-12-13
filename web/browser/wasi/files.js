@@ -8,7 +8,7 @@ const READ = 2n, WRITE = 64n, ALL_RIGHTS = (1n << 28n) - 1n;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
-export function mount({ memory, assets, stored, changed, flush }) {
+export function mount({ memory, assets, stored, readFile, changed, flush }) {
   let inode = 0n, nextFd = 4;
   const fds = new Map();
   const now = () => BigInt(Date.now()) * 1000000n;
@@ -38,13 +38,33 @@ export function mount({ memory, assets, stored, changed, flush }) {
       parent = parent.children.get(part) ?? create(parent, part, DIRECTORY, null, mtime);
     }
     if (!name || name === '.' || name === '..') throw Error('Invalid path ' + path);
-    if (bytes) create(parent, name, FILE, bytes, mtime);
-    else if (!parent.children.has(name)) create(parent, name, DIRECTORY, null, mtime);
+    if (bytes) return create(parent, name, FILE, bytes, mtime);
+    if (!parent.children.has(name)) create(parent, name, DIRECTORY, null, mtime);
   }
   for (const [name, bytes] of assets) {
     install(resources, name.replace(/^(?:\/resources\/|\/)/, ''), bytes, 0n);
   }
-  for (const { path, bytes, mtime } of stored) install(game, path, bytes, mtime);
+  for (const record of stored) {
+    const { path, bytes, mtime, size } = record;
+    const file = install(game, path, bytes, mtime);
+    if (size > bytes?.length) {
+      file.size = size;
+      file.stored = record;
+    }
+  }
+
+  // Concurrent opens share one read. Resolve the path again after awaiting
+  // IndexedDB, since another thread can unlink or replace it in the meantime.
+  function load(file) {
+    return file.loading ??= readFile(file.stored).then(bytes => {
+      file.bytes = bytes;
+      file.stored = file.loading = null;
+    });
+  }
+  function loadTree(file, pending) {
+    if (file.stored) pending.push(load(file));
+    if (file.children) for (const child of file.children.values()) loadTree(child, pending);
+  }
 
   // An unlinked open file is still readable, but no longer has a saved name.
   function save(file, removed = false, range) {
@@ -168,7 +188,7 @@ export function mount({ memory, assets, stored, changed, flush }) {
     file.parent = null;
   }
   function setTimes(file, modified, flags) {
-    if (flags & 12) touch(file, flags & 8 ? now() : modified);
+    if (flags & 12) touch(file, flags & 8 ? now() : modified, [0, 0]);
   }
   function sync(fd) {
     handle(fd);
@@ -268,6 +288,7 @@ export function mount({ memory, assets, stored, changed, flush }) {
         save(file);
       } else if ((oflags & CREATE) && (oflags & EXCLUSIVE)) throw EXIST;
       if ((oflags & OPEN_DIR) && !file.children) throw NOTDIR;
+      if (file.stored) return load(file).then(() => invoke('path_open', [...arguments]));
       if ((rights & WRITE) || (oflags & TRUNCATE)) {
         if (file.children) throw ISDIR;
         writable(file);
@@ -306,8 +327,12 @@ export function mount({ memory, assets, stored, changed, flush }) {
         if (!!file.children !== !!old.children) throw file.children ? NOTDIR : ISDIR;
         if (old.children?.size) throw NOTEMPTY;
         writable(old);
-        old.parent = null;
       }
+      // A rename writes the complete tree under new IndexedDB keys.
+      const pending = [];
+      loadTree(file, pending);
+      if (pending.length) return Promise.all(pending).then(() => invoke('path_rename', [...arguments]));
+      if (old) old.parent = null;
       saveTree(file, true);
       file.parent.children.delete(file.name);
       dir.children.set(name, file);
@@ -316,7 +341,7 @@ export function mount({ memory, assets, stored, changed, flush }) {
       saveTree(file, false);
     },
   };
-  return function invoke(op, params) {
+  function invoke(op, params) {
     if (view?.buffer !== memory.buffer) {
       view = new DataView(memory.buffer);
       bytes = new Uint8Array(view.buffer);
@@ -327,5 +352,6 @@ export function mount({ memory, assets, stored, changed, flush }) {
       if (typeof error === 'number') return error;
       throw error;
     }
-  };
+  }
+  return invoke;
 }

@@ -73,10 +73,12 @@ try {
       } finally {
         for (const worker of workers) worker.terminate();
         // The first page goes away without an explicit flush, like a reload.
-        if (mode === 'resume') await fs.close();
+        if (mode !== 'create') await fs.close();
       }
     }, { mode, large: process.argv.includes('--large') });
     await run('create');
+    await page.reload();
+    await run('rename');
     await page.reload();
     await run('resume');
   });
