@@ -1,0 +1,86 @@
+// node tools/browser-tests/wasi.mjs [--large]
+// Needs Rust with wasm32-wasip1-threads and a Playwright Chromium install or CHROME_BINARY.
+// All requests are fulfilled in process. No backend, user profile or game resources.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { withBrowser } from './fixture.mjs';
+
+const temp = mkdtempSync(join(tmpdir(), 'horizon-wasi-'));
+const guest = join(temp, 'guest.wasm');
+try {
+  execFileSync(process.env.RUSTC || 'rustc', [
+    '--edition=2024', '--target=wasm32-wasip1-threads',
+    '-C', 'link-arg=--max-memory=4294967296', '-O',
+    join(import.meta.dirname, 'wasi.rs'), '-o', guest,
+  ], { stdio: 'inherit' });
+  const files = new Map([
+    ['/guest.wasm', ['application/wasm', readFileSync(guest)]],
+    ['/guest.js', ['text/javascript', `
+      import { createWasi, WasiExit } from '/wasi/index.js';
+      self.onmessage = async ({ data: { memory, port, module, args, env, thread } }) => {
+        try {
+          const spawn = arg => {
+            postMessage({ spawn: arg });
+            return 2;
+          };
+          const imports = createWasi({ memory, port, args, env, spawn });
+          const instance = await WebAssembly.instantiate(module, { env: { memory }, ...imports });
+          if (thread !== undefined) instance.exports.wasi_thread_start(2, thread);
+          else instance.exports._start();
+        } catch (e) {
+          if (!(e instanceof WasiExit && e.code === 0)) return postMessage({ error: e.stack });
+        }
+        if (thread === undefined) postMessage({ done: true });
+      };
+    `]],
+  ]);
+  await withBrowser(files, async page => {
+    const run = mode => page.evaluate(async ({ mode, large }) => {
+      const { startFileSystem } = await import('/wasi/index.js');
+      const module = await WebAssembly.compileStreaming(fetch('/guest.wasm'));
+      const memory = new WebAssembly.Memory({ initial: 64, maximum: 65536, shared: true });
+      const assets = new Map([['test', new TextEncoder().encode('asset')]]);
+      const options = { memory, assets, database: 'wasi-fixture' };
+      const fs = await startFileSystem(options);
+      const workers = [];
+      try {
+        const second = await startFileSystem(options).catch(error => {
+          if (!error.message.includes('already open')) throw error;
+        });
+        if (second) throw Error('Two writers opened the same save database');
+        await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(Error(`WASI ${mode} timed out`)), 30000);
+          const start = thread => {
+            const worker = new Worker('/guest.js', { type: 'module' });
+            workers.push(worker);
+            const port = fs.connect();
+            const env = large ? { TEST_HIGH_POINTERS: '1' } : {};
+            worker.onerror = event => reject(Error(event.message));
+            worker.onmessage = ({ data }) => {
+              if (data.error) reject(Error(data.error));
+              else if ('spawn' in data) start(data.spawn);
+              else if (data.done) {
+                clearTimeout(timeout);
+                resolve();
+              }
+            };
+            worker.postMessage({ module, memory, port, args: ['fixture', mode], env, thread }, [port]);
+          };
+          start();
+        });
+      } finally {
+        for (const worker of workers) worker.terminate();
+        // The first page goes away without an explicit flush, like a reload.
+        if (mode === 'resume') await fs.close();
+      }
+    }, { mode, large: process.argv.includes('--large') });
+    await run('create');
+    await page.reload();
+    await run('resume');
+  });
+  console.log('Browser WASI threads and save reload passed');
+} finally {
+  rmSync(temp, { recursive: true, force: true });
+}

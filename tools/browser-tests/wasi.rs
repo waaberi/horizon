@@ -1,0 +1,86 @@
+//! Run by wasi.mjs in a browser. Exercise the actual WASI libc and Rust standard
+//! library across dedicated workers, including a second mount of the save.
+use std::{
+    env, fs,
+    io::{Read, Seek, SeekFrom, Write},
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn main() {
+    env::set_current_dir("/game").unwrap();
+    assert_eq!(env::current_dir().unwrap(), Path::new("/game"));
+    assert_eq!(fs::read("/resources/test").unwrap(), b"asset");
+    assert!(fs::write("/resources/test", b"overwritten").is_err());
+    let world = Path::new("saves/Overworld ☁");
+    let level = world.join("level.dat");
+    let region = world.join("region.mca");
+    if env::args().nth(1).as_deref() == Some("resume") {
+        assert_eq!(fs::read("options.txt").unwrap(), b"music:0.75");
+        assert_eq!(fs::read(&level).unwrap(), b"new");
+        assert_eq!(fs::read_dir(world).unwrap().count(), 2);
+        let bytes = fs::read(&region).unwrap();
+        assert_eq!(bytes.len(), 1_048_576);
+        assert_eq!(&bytes[8190..8196], b"header");
+        assert_eq!(bytes[262144], 7);
+        assert_eq!(&bytes[524286..524290], b"data");
+        assert_eq!(&bytes[1048572..], b"\0\0\0\0");
+        assert!(!Path::new("/tmp/high").exists());
+        return;
+    }
+
+    fs::create_dir_all(world).unwrap();
+    fs::write(&level, b"old").unwrap();
+    let mut file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&region)
+        .unwrap();
+    file.write_all(&vec![7; 1_048_576]).unwrap();
+    file.sync_data().unwrap();
+    file.set_len(524290).unwrap();
+    file.set_len(1048576).unwrap();
+    file.sync_data().unwrap();
+    let start = Instant::now();
+    // Pass a live descriptor to another Rust thread. Worker-local descriptor
+    // tables would make this return EBADF, or give each thread its own cursor.
+    let mut file = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(2));
+        // This partial update spans two persisted pages.
+        file.seek(SeekFrom::Start(524286)).unwrap();
+        file.write_all(b"data").unwrap();
+        file.sync_data().unwrap();
+        file
+    })
+    .join()
+    .unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(2));
+    assert_eq!(file.stream_position().unwrap(), 524290);
+    file.seek(SeekFrom::Start(8190)).unwrap();
+    file.write_all(b"header").unwrap();
+    file.sync_all().unwrap();
+
+    let staged = world.join("level.dat_new");
+    fs::write(&staged, b"new").unwrap();
+    fs::rename(staged, level).unwrap();
+    fs::File::open(world).unwrap().sync_all().unwrap();
+
+    if env::var_os("TEST_HIGH_POINTERS").is_some() {
+        use std::arch::wasm32::{memory_grow, memory_size};
+        let pages = memory_size::<0>();
+        assert_eq!(memory_grow::<0>(32769 - pages), pages);
+        // SAFETY: memory_grow just added this zeroed page beyond 2 GiB.
+        // Only this worker uses it, and all other game workers have joined.
+        let data = unsafe { std::slice::from_raw_parts_mut(0x8000_0000 as *mut u8, 6) };
+        file.seek(SeekFrom::Start(8190)).unwrap();
+        file.read_exact(data).unwrap();
+        assert_eq!(data, b"header");
+        fs::write("/tmp/high", &*data).unwrap();
+        assert_eq!(fs::read("/tmp/high").unwrap(), b"header");
+    }
+    // No explicit sync: settings are written with fs::write just before
+    // the test reloads this page.
+    fs::write("options.txt", "music:0.75").unwrap();
+}
