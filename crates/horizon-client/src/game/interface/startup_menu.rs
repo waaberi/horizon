@@ -72,6 +72,40 @@ fn quick_play_server(saves: &std::path::Path, address: &str, name: String) -> Pe
 }
 
 impl StartupMenu {
+    fn text_field_focused(&mut self) -> bool {
+        if self.options_open {
+            self.options.typing()
+        } else if self.win.is_some() || self.pending.is_some() {
+            false
+        } else {
+            self.title
+                .as_mut()
+                .is_some_and(|t| t.has_caret_field() || t.focused_field().is_some())
+        }
+    }
+
+    #[cfg(target_os = "wasi")]
+    pub(super) fn sync_browser_shortcuts(&mut self, keys: &horizon_client::keybinds::KeyBinds) {
+        use super::browser_keys::Target;
+        let target = if self.options_open && self.options.selected_key.is_some() {
+            Target::Rebind
+        } else if self.text_field_focused() {
+            Target::Text
+        } else if !self.options_open
+            && self.win.is_none()
+            && self.pending.is_none()
+            && self
+                .title
+                .as_ref()
+                .is_some_and(|t| matches!(t.mode, horizon_client::title::Mode::Main))
+        {
+            Target::Title
+        } else {
+            Target::Menu
+        };
+        target.publish(keys, false);
+    }
+
     pub fn new(options: &Options, pack_error: Option<&str>) -> Result<Self> {
         let pending = if let Some(address) = &options.server {
             Some(quick_play_server(
@@ -796,15 +830,7 @@ impl Loading {
         } else {
             menu.modifiers.control_key()
         };
-        let edit_box_focused = if menu.options_open {
-            menu.options.typing()
-        } else if menu.win.is_some() || menu.pending.is_some() {
-            false
-        } else {
-            menu.title
-                .as_mut()
-                .is_some_and(|t| t.has_caret_field() || t.focused_field().is_some())
-        };
+        let edit_box_focused = menu.text_field_focused();
         let hotkey = super::narrator::is_hotkey(
             event.state == ElementState::Pressed,
             control_with_quirk,
@@ -1131,9 +1157,11 @@ impl Loading {
         }
         // Fullscreen (F11) is the window's: not the screen's input; the
         // keyboard's own clicks aren't the mouse.
-        let f11 = matches!(&event, WindowEvent::KeyboardInput { event, .. }
-            if event.physical_key == PhysicalKey::Code(KeyCode::F11));
-        if !f11 && !synthetic {
+        let fullscreen = matches!(&event, WindowEvent::KeyboardInput { event, .. }
+            if horizon_client::keybinds::key_code(self.settings.keys.get("key.fullscreen"))
+                .is_some_and(|key| event.physical_key == PhysicalKey::Code(key))
+                && !(self.menu.options_open && self.menu.options.selected_key.is_some()));
+        if !fullscreen && !synthetic {
             super::narrator::narrate_input(&mut self.menu.narration, &event, self.menu.cursor);
         }
         // Screen.keyPressed: Tab, the arrows and Enter move and press the
@@ -1326,10 +1354,12 @@ impl Loading {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if event.physical_key == PhysicalKey::Code(KeyCode::F11) {
-                    self.settings.fullscreen = !self.settings.fullscreen;
-                    self.apply_menu_settings();
-                    self.save_menu_settings();
+                if fullscreen {
+                    if !event.repeat {
+                        self.settings.fullscreen = !self.settings.fullscreen;
+                        self.apply_menu_settings();
+                        self.save_menu_settings();
+                    }
                 } else if self.menu.options_open {
                     let shortcut = self.menu.shortcut(&event);
                     let atlas = &self.gui.as_ref().unwrap().atlas;

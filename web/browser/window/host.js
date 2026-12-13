@@ -1,3 +1,5 @@
+import { attachKeyboard } from './keyboard.js';
+
 // A DOM endpoint for winit, plus the matching WASI imports in the game worker.
 // The canvas is sized by layout. WebGPU updates the backing store when Rust
 // configures its surface. Use this before transferControlToOffscreen as well.
@@ -36,24 +38,30 @@ export function attachWindow(canvas, worker) {
     target.addEventListener(type, listener, { ...options, signal: abort.signal });
   const send = (message) => worker.postMessage({ horizonWindow: message });
   const input = (event) => send({ event });
-  const focused = () => document.hasFocus() &&
+  const focused = () => !document.hidden && document.hasFocus() &&
     (document.activeElement === canvas || document.activeElement === document.body);
-  const viewport = () => send({
-    ...canvasSize(canvas), focused: focused(), hidden: document.hidden,
-    fullscreen: document.fullscreenElement === canvas,
-  });
+  const keyboard = attachKeyboard(canvas, on, focused, input);
+  const viewport = event => {
+    const active = event?.type !== 'blur' && focused();
+    keyboard.sync(active);
+    send({
+      ...canvasSize(canvas), focused: active, hidden: document.hidden,
+      fullscreen: document.fullscreenElement === canvas,
+    });
+  };
   canvas.tabIndex = 0;
   const observer = new ResizeObserver(viewport);
   observer.observe(canvas);
   on(window, 'resize', viewport);
   on(window, 'focus', viewport);
   on(window, 'blur', viewport);
+  on(window, 'pageshow', viewport);
   on(document, 'focusin', viewport);
   on(document, 'visibilitychange', viewport);
   on(document, 'fullscreenchange', viewport);
 
-  let wantsLock = false, pendingLock = false, suppressEscape = false, cursor = 'default';
-  let visible = true, pasteShortcut = false;
+  let wantsLock = false, pendingLock = false, canRelock = false, cursor = 'default';
+  let visible = true;
   const locked = () => document.pointerLockElement === canvas;
   const updateCursor = () => {
     canvas.style.cursor = visible || (wantsLock && !locked()) ? cursor : 'none';
@@ -70,7 +78,7 @@ export function attachWindow(canvas, worker) {
     pendingLock = false;
     if (locked()) {
       if (!wantsLock) document.exitPointerLock();
-    } else if (wantsLock && focused() && !suppressEscape) {
+    } else if (wantsLock && focused() && !keyboard.escapeDown) {
       // Chrome consumes Escape when leaving pointer lock.
       wantsLock = false;
       input({ key: ['Escape', 'Escape', true, false, 0, 0] });
@@ -108,8 +116,6 @@ export function attachWindow(canvas, worker) {
   on(window, 'blur', () => {
     for (const button of held) input({ button: [button, false] });
     held.clear();
-    suppressEscape = false;
-    pasteShortcut = false;
   });
   on(canvas, 'contextmenu', event => event.preventDefault());
   on(canvas, 'wheel', event => {
@@ -117,30 +123,6 @@ export function attachWindow(canvas, worker) {
     const factor = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? -0.01 : -1;
     input({ wheel: [event.deltaX * factor, event.deltaY * factor] });
   }, { passive: false });
-
-  function key(event) {
-    if (!focused() || event.isComposing) return;
-    const down = event.type === 'keydown';
-    // The browser supplies the clipboard contents only with a real paste.
-    if (event.code === 'KeyV' && (down ? event.ctrlKey || event.metaKey : pasteShortcut)) {
-      pasteShortcut = down;
-      return;
-    }
-    if (event.code === 'Escape') suppressEscape = down;
-    event.preventDefault();
-    const mods = Number(event.shiftKey) | event.ctrlKey << 1 | event.altKey << 2 | event.metaKey << 3;
-    input({ key: [event.code, event.key, down, event.repeat, event.location, mods] });
-  }
-  on(window, 'keydown', key);
-  on(window, 'keyup', key);
-  on(window, 'paste', event => {
-    if (!focused()) return;
-    event.preventDefault();
-    input({ paste: event.clipboardData.getData('text/plain').slice(0, 8192).toWellFormed() });
-  });
-  on(canvas, 'compositionend', event => {
-    if (event.data) input({ text: event.data.slice(0, 8192).toWellFormed() });
-  });
 
   let activePad, lastPad, padFrame;
   function samplePad() {
@@ -166,13 +148,22 @@ export function attachWindow(canvas, worker) {
     if (msg.title) document.title = msg.title;
     if (msg.cursor) cursor = msg.cursor;
     if (msg.visible !== undefined) visible = msg.visible;
+    if (msg.shortcuts) keyboard.update(msg.shortcuts);
     if (msg.capture !== undefined) {
       wantsLock = msg.capture;
-      if (wantsLock && navigator.userActivation.isActive) tryLock();
-      if (!wantsLock && locked()) document.exitPointerLock();
+      // Escape doesn't grant transient activation. A game that released
+      // the pointer itself can request it again when resuming with Escape.
+      if (wantsLock && (canRelock || navigator.userActivation.isActive)) {
+        canRelock = false;
+        tryLock();
+      }
+      if (!wantsLock && locked()) {
+        canRelock = true;
+        document.exitPointerLock();
+      }
     }
-    if (msg.fullscreen && !document.fullscreenElement) canvas.requestFullscreen().catch(() => viewport());
-    if (msg.fullscreen === false && document.fullscreenElement === canvas) document.exitFullscreen();
+    if (msg.fullscreen && !document.fullscreenElement) keyboard.expand().catch(viewport);
+    if (msg.fullscreen === false && document.fullscreenElement === canvas) document.exitFullscreen().catch(viewport);
     if (msg.copy && focused() && navigator.userActivation.isActive) {
       navigator.clipboard?.writeText(msg.copy).catch(() => {});
     }
@@ -184,6 +175,8 @@ export function attachWindow(canvas, worker) {
   });
   return () => {
     abort.abort();
+    keyboard.release();
+    if (document.fullscreenElement === canvas) document.exitFullscreen().catch(() => {});
     observer.disconnect();
     cancelAnimationFrame(padFrame);
     if (locked()) document.exitPointerLock();
@@ -227,6 +220,7 @@ export function windowImports({ memory, canvas }) {
     window_cursor_visible: visible => send({ visible: Boolean(visible) }),
     window_cursor_icon: (p, n) => send({ cursor: text(p, n) }),
     window_title: (p, n) => send({ title: text(p, n) }),
+    window_shortcuts: (p, n) => send({ shortcuts: JSON.parse(text(p, n)) }),
     window_copy: (p, n) => send({ copy: text(p, n) }),
     window_rumble: (duration, strongMagnitude, weakMagnitude) =>
       send({ rumble: { duration, strongMagnitude, weakMagnitude } }),

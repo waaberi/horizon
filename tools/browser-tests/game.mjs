@@ -140,7 +140,20 @@ try {
 
   await enterWorld(false);
   assert.equal(await page.evaluate(canLeave), false, 'Closing an active world should warn about unsaved changes');
+  await page.keyboard.press('F11');
+  await page.waitForFunction(() => document.fullscreenElement === document.querySelector('#game'));
+  const spawnPosition = await location();
+  await page.keyboard.press('ControlLeft+w', { delay: 800 });
+  await page.waitForTimeout(600);
   const start = await location();
+  assert.ok(start[2] > spawnPosition[2] + 0.5, 'Fullscreen Ctrl+W did not move forward');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.pointerLockElement);
+  assert.ok(await page.evaluate(() => !!document.fullscreenElement), 'Pause exited fullscreen');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.pointerLockElement);
+  await page.keyboard.press('F11');
+  await page.waitForFunction(() => !document.fullscreenElement);
   await page.keyboard.press('a', { delay: 950 });
   await page.waitForTimeout(600); // Let walking momentum settle before saving.
   const moved = await location();

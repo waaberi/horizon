@@ -1,5 +1,6 @@
 //! DOM peripherals outside of winit's event model. Only the game worker
 //! handles these events. Authentication, simulation and saves do not use them.
+use crate::keyboard::KeyCode;
 use serde::Deserialize;
 use std::cell::RefCell;
 use std::os::fd::{AsRawFd, RawFd};
@@ -44,6 +45,44 @@ pub fn paste_text() -> Option<String> {
 unsafe extern "C" {
     fn window_copy(ptr: *const u8, len: usize);
     fn window_rumble(millis: u32, strong: f32, weak: f32);
+    fn window_shortcuts(ptr: *const u8, len: usize);
+}
+
+/// The DOM has to decide whether to cancel an accelerator synchronously,
+/// before the worker can process its key event.
+#[derive(Default)]
+pub struct KeyboardShortcuts {
+    pub plain: Vec<KeyCode>,
+    pub combinable: Vec<KeyCode>,
+    pub control: Vec<KeyCode>,
+    pub editing: bool,
+    pub rebinding: bool,
+}
+
+impl KeyboardShortcuts {
+    pub fn publish(self) {
+        // Winit names physical keys after KeyboardEvent.code, except for
+        // the two Meta keys. This is the inverse of the web input table.
+        let codes = |keys: Vec<KeyCode>| {
+            keys.into_iter()
+                .map(|key| match key {
+                    KeyCode::SuperLeft => "MetaLeft".into(),
+                    KeyCode::SuperRight => "MetaRight".into(),
+                    _ => format!("{key:?}"),
+                })
+                .collect::<Vec<String>>()
+        };
+        let bytes = serde_json::json!({
+            "plain": codes(self.plain),
+            "combinable": codes(self.combinable),
+            "control": codes(self.control),
+            "editing": self.editing,
+            "rebinding": self.rebinding,
+        })
+        .to_string();
+        // SAFETY: The host reads the encoded shortcuts before returning.
+        unsafe { window_shortcuts(bytes.as_ptr(), bytes.len()) }
+    }
 }
 
 pub fn copy_text(text: &str) {
