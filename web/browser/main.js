@@ -64,8 +64,10 @@ function launchArgs({ width, height }) {
 async function start() {
   if (!crossOriginIsolated) throw new Error('This page requires cross-origin isolation. Use tools/browser.py to serve it.');
   if (!WebAssembly.Suspending || !WebAssembly.promising) throw new Error('This browser needs WebAssembly JSPI. Try a current Chromium build.');
-  if (!await requestAdapter()) {
-    throw new Error('WebGPU is unavailable. Enable hardware acceleration and check chrome://gpu.');
+  const mode = new URLSearchParams(location.search).get('display');
+  const copy = mode === 'copy' || (mode !== 'direct' && navigator.platform.startsWith('Linux'));
+  if (!await requestAdapter(copy)) {
+    throw new Error('WebGPU is unavailable. Check hardware acceleration and Vulkan in chrome://gpu, then restart the browser.');
   }
   const memory = new WebAssembly.Memory({ initial: 4096, maximum: 65536, shared: true });
   const ids = new Int32Array(new SharedArrayBuffer(4));
@@ -119,7 +121,13 @@ async function start() {
     worker.onerror = e => stop(new Error(e.message || 'A game worker stopped'));
     worker.onmessage = ({ data }) => {
       if (stopped || data.horizonWindow) return;
-      if (data.spawn) spawn(data.spawn);
+      if (data.image) {
+        const { image, width } = data;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== image.height) canvas.height = image.height;
+        canvas.getContext('2d', { alpha: false, willReadFrequently: true }).putImageData(image, 0, 0);
+        worker.postMessage({ recycle: image }, [image.data.buffer]);
+      } else if (data.spawn) spawn(data.spawn);
       else if (data.gpuRelease !== undefined) root.postMessage(data);
       else if (data.frame) {
         loading.hidden = true;
@@ -134,7 +142,7 @@ async function start() {
     };
     const port = fs.connect();
     worker.postMessage({ module, memory, ids, port, canvas: surface, args, env, shared: audio.shared, tid, arg },
-      surface ? [port, surface] : [port]);
+      surface && !copy ? [port, surface] : [port]);
     return worker;
   }
   try {
@@ -149,7 +157,7 @@ async function start() {
     const { width, height } = canvasSize(canvas);
     canvas.width = width;
     canvas.height = height;
-    root = spawn({ canvas: canvas.transferControlToOffscreen() });
+    root = spawn({ canvas: copy ? { width, height, copy } : canvas.transferControlToOffscreen() });
     detach = attachWindow(canvas, root);
   } catch (error) {
     await stop(error);

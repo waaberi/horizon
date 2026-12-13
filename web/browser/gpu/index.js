@@ -1,13 +1,48 @@
 // Browser half of the wgpu custom backend. The game worker owns the device,
 // canvas and GPU handles. Releasing a final Arc on a helper worker is allowed
 // when its host forwards the ID back to the game worker.
-export async function requestAdapter() {
-  // On systems with two GPUs the first selection can be unavailable.
-  return await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" })
-    ?? await navigator.gpu?.requestAdapter({ powerPreference: "low-power" });
+export async function requestAdapter(copyFrame = false) {
+  // Prefer the integrated GPU when pixels will be read back to system RAM.
+  const choices = ["high-performance", "low-power"];
+  if (copyFrame) choices.reverse();
+  for (const powerPreference of choices) {
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference });
+    if (adapter) return adapter;
+  }
+  return null;
 }
 
-export async function createGpu({ canvas, memory, release }) {
+// Some Linux drivers lose the entire WebGPU device when Chromium imports
+// the canvas texture into ANGLE. Read the finished surface into two reusable
+// buffers instead. The game worker waits for the older frame before reuse.
+function copiedFrames(device, display) {
+  const slots = [{}, {}];
+  let next = 0;
+  return async surface => {
+    const { width, height } = surface;
+    const stride = Math.ceil(width / 64) * 64; // WebGPU rows are aligned to 256 bytes.
+    const slot = slots[next];
+    next ^= 1;
+    if (slot.image?.width !== stride || slot.image.height !== height) {
+      slot.buffer?.destroy();
+      slot.buffer = device.createBuffer({
+        size: stride * height * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      });
+      slot.image = new ImageData(stride, height);
+    }
+    const commands = device.createCommandEncoder();
+    commands.copyTextureToBuffer(
+      { texture: surface }, { buffer: slot.buffer, bytesPerRow: stride * 4 }, [width, height],
+    );
+    device.queue.submit([commands.finish()]);
+    await slot.buffer.mapAsync(GPUMapMode.READ);
+    slot.image.data.set(new Uint8Array(slot.buffer.getMappedRange()));
+    slot.buffer.unmap();
+    slot.image = await display(slot.image, width);
+  };
+}
+
+export async function createGpu({ canvas, memory, release, display }) {
   if (!canvas) {
     return {
       horizon_gpu: new Proxy({}, {
@@ -19,12 +54,12 @@ export async function createGpu({ canvas, memory, release }) {
     };
   }
 
-  const adapter = await requestAdapter();
+  const adapter = await requestAdapter(!!display);
   if (!adapter) throw new Error("No WebGPU adapter is available for Horizon");
-  const context = canvas.getContext("webgpu");
-  if (!context) throw new Error("No WebGPU canvas context is available for Horizon");
+  const context = display ? null : canvas.getContext("webgpu");
+  if (!display && !context) throw new Error("No WebGPU canvas context is available for Horizon");
 
-  const format = navigator.gpu.getPreferredCanvasFormat();
+  const format = display ? "rgba8unorm" : navigator.gpu.getPreferredCanvasFormat();
   const features = [
     "indirect-first-instance", "float32-filterable", "rg11b10ufloat-renderable",
     "depth32float-stencil8", "bgra8unorm-storage",
@@ -120,18 +155,21 @@ export async function createGpu({ canvas, memory, release }) {
     surface?.destroy();
     canvas.width = width;
     canvas.height = height;
-    context.configure({ device, format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+    context?.configure({ device, format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
     surface = device.createTexture({
       label: "Horizon surface", size: [width, height], format, viewFormats,
       usage: usage | GPUTextureUsage.COPY_SRC,
     });
   }
+  const copy = display && copiedFrames(device, display);
   function present() {
+    if (copy) return copy(surface);
     const commands = device.createCommandEncoder();
     commands.copyTextureToTexture(
       { texture: surface }, { texture: context.getCurrentTexture() }, [surface.width, surface.height],
     );
     device.queue.submit([commands.finish()]);
+    return device.queue.onSubmittedWorkDone();
   }
 
   return { horizon_gpu: {
