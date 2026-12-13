@@ -102,7 +102,7 @@ fn store(
     fs::create_dir_all(dir)?;
     let tmp = path.with_extension(format!(
         "tmp-{}-{}",
-        std::process::id(),
+        horizon_core::process_id(),
         NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
     let result = (|| {

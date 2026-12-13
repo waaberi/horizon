@@ -185,12 +185,12 @@ pub fn default_path() -> PathBuf {
         return path.into();
     }
     if !cfg!(unix) {
-        return std::env::temp_dir().join("horizon-control.json");
+        return horizon_core::temp_dir().join("horizon-control.json");
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .or_else(fallback_dir)
-        .unwrap_or_else(std::env::temp_dir);
+        .unwrap_or_else(horizon_core::temp_dir);
     dir.join("horizon-control.sock")
 }
 

@@ -267,13 +267,36 @@ fn unlock(file: &fs::File) -> std::io::Result<()> {
     file.unlock()?;
     Ok(ofd?)
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "wasi")))]
 fn try_lock(file: &fs::File) -> std::result::Result<(), fs::TryLockError> {
     file.try_lock()
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "wasi")))]
 fn unlock(file: &fs::File) -> std::io::Result<()> {
     file.unlock()
+}
+
+// The browser holds one Web Lock for the save database across tabs. WASI
+// doesn't have flock, so keep distinct opens within this game exclusive too.
+#[cfg(target_os = "wasi")]
+static SESSION_LOCKS: Mutex<Vec<crate::file_id::FileIdentity>> = Mutex::new(Vec::new());
+
+#[cfg(target_os = "wasi")]
+fn try_lock(file: &fs::File) -> std::result::Result<(), fs::TryLockError> {
+    let id = crate::file_id::FileIdentity::of(file).map_err(fs::TryLockError::Error)?;
+    let mut locks = SESSION_LOCKS.lock().unwrap();
+    if locks.contains(&id) {
+        return Err(fs::TryLockError::WouldBlock);
+    }
+    locks.push(id);
+    Ok(())
+}
+
+#[cfg(target_os = "wasi")]
+fn unlock(file: &fs::File) -> std::io::Result<()> {
+    let id = crate::file_id::FileIdentity::of(file)?;
+    SESSION_LOCKS.lock().unwrap().retain(|other| *other != id);
+    Ok(())
 }
 impl SessionLock {
     pub fn acquire(world: &Path) -> Result<Self> {
@@ -283,13 +306,14 @@ impl SessionLock {
         // emptied and written where it points.
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(false);
-        let mut file = horizon_core::no_follow::open(&options, &world.join("session.lock"))?;
+        let file = horizon_core::no_follow::open(&options, &world.join("session.lock"))?;
         try_lock(&file)
             .map_err(|_| format!("{} is already open in another instance", world.display()))?;
-        file.set_len(0)?;
-        file.write_all(&[0x26, 0x03])?;
-        file.flush()?;
-        Ok(Self(file))
+        let mut lock = Self(file);
+        lock.0.set_len(0)?;
+        lock.0.write_all(&[0x26, 0x03])?;
+        lock.0.flush()?;
+        Ok(lock)
     }
     /// `DirectoryLock.isLocked`: another copy holds the world's `session.lock`.
     /// A world without the file is not locked; one whose file may not be opened
@@ -452,7 +476,16 @@ pub fn saved_slot(equipment_slot: usize) -> Option<u8> {
 /// `LevelStorageAccess.estimateDiskSpace`: the usable bytes of the disk holding `dir`
 /// (`FileStore.getUsableSpace`), `u64::MAX` when it cannot be asked.
 pub fn estimate_disk_space(dir: &Path) -> u64 {
-    fs4::available_space(dir).unwrap_or(u64::MAX)
+    available_space(dir).unwrap_or(u64::MAX)
+}
+#[cfg(not(target_os = "wasi"))]
+pub(crate) fn available_space(dir: &Path) -> Option<u64> {
+    fs4::available_space(dir).ok()
+}
+#[cfg(target_os = "wasi")]
+pub(crate) fn available_space(_: &Path) -> Option<u64> {
+    // IndexedDB quota is managed by the browser, not a mounted volume.
+    None
 }
 /// `LevelStorageAccess.checkForLowDiskSpace`.
 pub fn low_disk_space(dir: &Path) -> bool {
@@ -4441,7 +4474,7 @@ pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// The folder of `path` synced, so that a rename into it is on the disk (POSIX; Windows has
 /// no folder handle to sync, and its rename is journaled by NTFS).
 fn sync_folder(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(any(unix, target_os = "wasi"))]
     if let Some(dir) = path.parent() {
         // A bare file name's parent is "": the working directory.
         let dir = if dir.as_os_str().is_empty() {
@@ -4451,7 +4484,7 @@ fn sync_folder(path: &Path) -> std::io::Result<()> {
         };
         fs::File::open(dir)?.sync_all()?;
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, target_os = "wasi")))]
     let _ = path;
     Ok(())
 }
@@ -4559,7 +4592,7 @@ pub fn random_uuid() -> [i32; 4] {
         let t = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64);
-        AtomicU64::new(t ^ (std::process::id() as u64).rotate_left(32))
+        AtomicU64::new(t ^ (horizon_core::process_id() as u64).rotate_left(32))
     });
     // SplitMix64: distinct steps give distinct outputs.
     let split = || {

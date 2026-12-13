@@ -7,12 +7,18 @@ use std::sync::OnceLock;
 use super::WorldCounts;
 
 /// The disk the game runs from, where its worlds are saved: used and total MiB.
+#[cfg(not(target_os = "wasi"))]
 pub(super) fn disk_mb() -> Option<(u64, u64)> {
     const MIB: u64 = 1 << 20;
     let dir = std::env::current_dir().ok()?;
     let total = fs4::total_space(&dir).ok()?;
     let free = fs4::available_space(&dir).ok()?;
     Some((total.saturating_sub(free) / MIB, total / MIB))
+}
+
+#[cfg(target_os = "wasi")]
+pub(super) fn disk_mb() -> Option<(u64, u64)> {
+    None
 }
 
 /// Reads the process and the machine for the health gauges; the CPU figures are rates since the last read.
@@ -23,7 +29,7 @@ pub(super) struct SystemProbe {
 
 impl SystemProbe {
     pub(super) fn read(&mut self, t: f64, counts: WorldCounts) -> Gauges {
-        let pid = std::process::id();
+        let pid = horizon_core::process_id();
         let cpu_s = horizon_bench::cpu_seconds(pid);
         let stat = std::fs::read_to_string("/proc/stat")
             .ok()

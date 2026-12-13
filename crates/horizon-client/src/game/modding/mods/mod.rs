@@ -236,11 +236,9 @@ fn builtin_registry_names(root: &Path) -> horizon_client::Result<BTreeMap<String
 pub(super) fn install_registration_data(root: &Path) -> horizon_client::Result<()> {
     let packages = mod_api::__private::loaded_mods();
     let directory = Game::game_dir();
-    #[cfg(unix)]
-    let directory = {
-        use std::os::unix::ffi::OsStrExt;
-        mod_api::InstanceDirectory::Unix(directory.as_os_str().as_bytes().to_vec())
-    };
+    #[cfg(any(unix, target_os = "wasi"))]
+    let directory =
+        mod_api::InstanceDirectory::Unix(directory.as_os_str().as_encoded_bytes().to_vec());
     #[cfg(windows)]
     let directory = {
         use std::os::windows::ffi::OsStrExt;

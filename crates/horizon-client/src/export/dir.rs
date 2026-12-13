@@ -4,7 +4,9 @@ use crate::file_id::valid_export_name;
 use cap_fs_ext::DirExt;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
-use cap_std::fs::{Dir, DirBuilder, OpenOptions};
+#[cfg(not(target_os = "wasi"))]
+use cap_std::fs::DirBuilder;
+use cap_std::fs::{Dir, OpenOptions};
 use serde::Serialize;
 use std::fmt;
 use std::fs::File;
@@ -249,11 +251,16 @@ impl<'a> Staging<'a> {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|err| io::Error::other(err.to_string()))?;
         let name = format!(".export-{:032x}.tmp", u128::from_ne_bytes(nonce));
-        let mut builder = DirBuilder::new();
-        builder.recursive(false);
-        #[cfg(unix)]
-        cap_std::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        export.create_dir_with(&name, &builder)?;
+        #[cfg(target_os = "wasi")]
+        export.create_dir(&name)?;
+        #[cfg(not(target_os = "wasi"))]
+        {
+            let mut builder = DirBuilder::new();
+            builder.recursive(false);
+            #[cfg(unix)]
+            cap_std::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            export.create_dir_with(&name, &builder)?;
+        }
         Self::open(export, &name)
     }
 

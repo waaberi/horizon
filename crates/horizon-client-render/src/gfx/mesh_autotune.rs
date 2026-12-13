@@ -305,7 +305,7 @@ pub fn save_cached_profile(path: &Path, profile: &TuneProfile) -> std::io::Resul
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("mesh-shader-tune.json");
-    let pid = std::process::id();
+    let pid = horizon_core::process_id();
     let data = serde_json::to_vec_pretty(profile)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 

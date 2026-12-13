@@ -59,7 +59,13 @@ fn is_current(file: &fs::File, name: &Path) -> bool {
 
 /// A shared hold on a root's lock file; `None` leaves only the in-process pin.
 fn lock_shared(root: &Path) -> Option<fs::File> {
-    lock_shared_from(root, None)
+    // The browser owns the entire profile exclusively. Only in-process
+    // pins are needed there; WASI file locks are unsupported.
+    if cfg!(target_os = "wasi") {
+        None
+    } else {
+        lock_shared_from(root, None)
+    }
 }
 
 /// `opened`: a handle to the lock file opened earlier, possibly since unlinked or replaced.
@@ -135,6 +141,10 @@ enum Exclusive {
 fn lock_exclusive(root: &Path) -> std::io::Result<Exclusive> {
     let lock = lock_path(root);
     let file = open_lock_file(&lock)?;
+    if cfg!(target_os = "wasi") {
+        // retire_root has checked the pins and still holds their mutex.
+        return Ok(Exclusive::Free(file));
+    }
     match file.try_lock() {
         // Another prune may have unlinked it first: then the name is not this file's.
         Ok(()) if is_current(&file, &lock) => Ok(Exclusive::Free(file)),
@@ -379,7 +389,10 @@ fn aside(path: &Path) -> std::io::Result<PathBuf> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let doomed = path.with_file_name(format!("{name}{PRUNING}{}-{serial}", std::process::id()));
+    let doomed = path.with_file_name(format!(
+        "{name}{PRUNING}{}-{serial}",
+        horizon_core::process_id()
+    ));
     fs::rename(path, &doomed)?;
     Ok(doomed)
 }

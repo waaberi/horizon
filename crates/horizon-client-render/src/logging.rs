@@ -235,6 +235,10 @@ pub struct Latest {
 /// lock is a separate file (`.lock`): Windows locks are mandatory, and a locked latest.log could
 /// not be read while the game runs.
 pub fn open_latest(dir: &Path) -> io::Result<Option<Latest>> {
+    // A browser has a console, but no OS process locks or persistent logs.
+    if cfg!(target_os = "wasi") {
+        return Ok(None);
+    }
     fs::create_dir_all(dir)?;
     let lock = OpenOptions::new()
         .write(true)
@@ -588,6 +592,7 @@ pub fn init(home: &Path, main_thread: &'static str) {
             }
             Some(latest)
         }
+        Ok(None) if cfg!(target_os = "wasi") => None,
         Ok(None) => {
             eprintln!(
                 "Horizon: another game is writing {}; this one logs to the terminal only",

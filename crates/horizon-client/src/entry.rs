@@ -8,6 +8,7 @@ pub(crate) mod runtime_environment;
 pub struct Startup {
     launch: LaunchArguments,
     options: game::Options,
+    #[cfg(not(target_os = "wasi"))]
     _capture: Option<horizon_mod_package::output::Capture>,
 }
 
@@ -26,9 +27,19 @@ pub fn prepare() -> Startup {
     horizon_mod_package::holder::enter();
     game::exit_if_supervisor_is_gone();
     let result: crate::Result<_> = (|| {
-        let mut command = std::process::Command::new(std::env::current_exe()?);
-        command.args(std::env::args_os().skip(1));
-        let launch = LaunchArguments::for_command(&command)?;
+        #[cfg(target_os = "wasi")]
+        let launch = LaunchArguments::parse(
+            std::env::args().skip(1),
+            std::path::Path::new("/"),
+            std::path::Path::new("/game"),
+            None,
+        )?;
+        #[cfg(not(target_os = "wasi"))]
+        let launch = {
+            let mut command = std::process::Command::new(std::env::current_exe()?);
+            command.args(std::env::args_os().skip(1));
+            LaunchArguments::for_command(&command)?
+        };
         let options = game::Options::validate(launch.clone())?;
         Ok((launch, options))
     })();
@@ -41,11 +52,12 @@ pub fn prepare() -> Startup {
     };
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let capture = horizon_mod_package::holder::acquire(&launch);
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows, target_os = "wasi")))]
     let capture = None;
     Startup {
         launch,
         options,
+        #[cfg(not(target_os = "wasi"))]
         _capture: capture,
     }
 }
@@ -107,6 +119,7 @@ pub fn start<G>(
     let Startup {
         launch,
         options,
+        #[cfg(not(target_os = "wasi"))]
         _capture,
     } = startup;
     runtime_environment::capture(&launch);

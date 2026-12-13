@@ -73,7 +73,7 @@ impl SpriteCache {
         self.dirty = false;
         let temporary = self
             .path
-            .with_extension(format!("{}.tmp", std::process::id()));
+            .with_extension(format!("{}.tmp", horizon_core::process_id()));
         if fs::write(&temporary, serialize(self.fingerprint, &self.entries)).is_ok()
             && fs::rename(&temporary, &self.path).is_err()
         {

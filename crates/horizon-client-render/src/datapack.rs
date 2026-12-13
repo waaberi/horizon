@@ -391,7 +391,8 @@ pub fn temp_folder() -> std::io::Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("mcworld-{}-{nanos}", std::process::id()));
+    let dir =
+        horizon_core::temp_dir().join(format!("mcworld-{}-{nanos}", horizon_core::process_id()));
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }

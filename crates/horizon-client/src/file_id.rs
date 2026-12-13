@@ -49,7 +49,8 @@ impl FileIdentity {
     /// Read the identity from the already-open file.
     pub fn of(file: &std::fs::File) -> std::io::Result<Self> {
         use cap_fs_ext::MetadataExt;
-        let metadata = cap_std::fs::File::from_std(file.try_clone()?).metadata()?;
+        // No duplicate descriptor is needed (WASI has no dup).
+        let metadata = cap_std::fs::Metadata::from_file(file)?;
         Ok(Self {
             device: metadata.dev(),
             index: metadata.ino(),

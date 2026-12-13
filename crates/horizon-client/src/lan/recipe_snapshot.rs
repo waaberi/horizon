@@ -374,7 +374,7 @@ fn write(dir: &Path, key: &[u8; 32], body: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(
         "{FILE_NAME}.tmp-{}-{:?}",
-        std::process::id(),
+        horizon_core::process_id(),
         std::thread::current().id()
     ));
     let result = (|| {

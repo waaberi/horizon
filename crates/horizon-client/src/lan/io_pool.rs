@@ -9,7 +9,11 @@
 //! way: the pipe tells the thread when bytes arrive.
 use super::Body;
 use horizon_protocol::connection::{ConnReader, ConnWriter, Pipe, Socket};
-use mio::{Events, Interest, Poll, Registry, Token, Waker};
+#[cfg(not(target_os = "wasi"))]
+use mio::{Events, Waker};
+use mio::{Interest, Poll, Registry, Token};
+#[cfg(target_os = "wasi")]
+use std::sync::Condvar as Waker;
 use std::{
     io::{ErrorKind, Read, Write},
     sync::{
@@ -31,6 +35,7 @@ const SWEEP: Duration = Duration::from_millis(100);
 const AHEAD: usize = 256 << 10;
 /// How long a disconnect's last bytes are given before the socket closes.
 const LINGER: Duration = Duration::from_millis(50);
+#[cfg(not(target_os = "wasi"))]
 const WAKER: Token = Token(usize::MAX);
 
 /// The play state's side of a connection (conn.rs's `PlayConn`).
@@ -330,6 +335,9 @@ impl Worker {
         empty
     }
     pub(super) fn wake(&self) {
+        #[cfg(target_os = "wasi")]
+        self.waker.notify_one();
+        #[cfg(not(target_os = "wasi"))]
         if let Err(e) = self.waker.wake() {
             log::warn!("[lan] waking a network thread: {e}");
         }
@@ -357,7 +365,10 @@ fn start(threads: usize) -> std::io::Result<Pool> {
     for n in 0..threads {
         let poll = Poll::new()?;
         let worker = Arc::new(Worker {
+            #[cfg(not(target_os = "wasi"))]
             waker: Waker::new(poll.registry(), WAKER)?,
+            #[cfg(target_os = "wasi")]
+            waker: Waker::new(),
             inbox: Mutex::default(),
             load: AtomicUsize::new(0),
         });
@@ -403,7 +414,10 @@ pub(super) fn adopt(
     }
 }
 
-fn run(mut poll: Poll, worker: &Arc<Worker>) {
+fn run(poll: Poll, worker: &Arc<Worker>) {
+    #[cfg(not(target_os = "wasi"))]
+    let mut poll = poll;
+    #[cfg(not(target_os = "wasi"))]
     let mut events = Events::with_capacity(1024);
     let mut conns: Vec<Option<Conn>> = Vec::new();
     let mut free: Vec<usize> = Vec::new();
@@ -412,6 +426,16 @@ fn run(mut poll: Poll, worker: &Arc<Worker>) {
     let mut release_seen = horizon_threads::release_seen();
     loop {
         let wait = sweep_at.saturating_duration_since(Instant::now());
+        // The browser's integrated player only uses the in-memory pipe. WASI
+        // lacks mio::Waker, so wait directly on the same inbox the pipe fills.
+        #[cfg(target_os = "wasi")]
+        {
+            let inbox = worker.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+            drop(worker.waker.wait_timeout_while(inbox, wait, |i| {
+                i.serve.is_empty() && i.read.is_empty() && i.adopt.is_empty()
+            }));
+        }
+        #[cfg(not(target_os = "wasi"))]
         if let Err(e) = poll.poll(&mut events, Some(wait))
             && e.kind() != ErrorKind::Interrupted
         {
@@ -419,6 +443,7 @@ fn run(mut poll: Poll, worker: &Arc<Worker>) {
             std::thread::sleep(SWEEP);
         }
         let now = Instant::now();
+        #[cfg(not(target_os = "wasi"))]
         for event in &events {
             let i = event.token().0;
             let Some(Some(c)) = conns.get_mut(i) else {
