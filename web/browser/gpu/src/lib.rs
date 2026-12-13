@@ -96,9 +96,7 @@ impl InstanceInterface for Host {
         Box::pin(std::future::ready(Ok(DispatchAdapter::custom(Host))))
     }
     fn poll_all_devices(&self, wait: bool) -> bool {
-        if wait {
-            bridge::wait();
-        }
+        bridge::poll(wait);
         wait
     }
     fn wgsl_language_features(&self) -> g::WgslLanguageFeatures {
@@ -177,6 +175,7 @@ impl SurfaceInterface for Host {
         g::SurfaceStatus,
         DispatchSurfaceOutputDetail,
     ) {
+        bridge::poll(false);
         let output = call(0, json!(["getCurrentTexture"]));
         (
             Some(DispatchTexture::custom(output)),
@@ -229,14 +228,15 @@ impl QueueInterface for Host {
     fn submit(&self, buffers: &mut dyn Iterator<Item = DispatchCommandBuffer>) -> u64 {
         let buffers: Vec<_> = buffers.collect();
         let ids: Vec<_> = buffers.iter().map(|buffer| id!(buffer)).collect();
-        bridge::send(&ids)
+        let submission = bridge::send(&ids);
+        bridge::poll(false);
+        submission
     }
     fn get_timestamp_period(&self) -> f32 {
         1.0
     }
     fn on_submitted_work_done(&self, callback: BoxSubmittedWorkDoneCallback) {
-        bridge::wait();
-        callback();
+        bridge::on_done(callback);
     }
     fn compact_blas(&self, _: &DispatchBlas) -> (Option<u64>, DispatchBlas) {
         unreachable!("WebGPU has no ray tracing")
@@ -267,11 +267,7 @@ impl QueueWriteBufferInterface for Staging {
 
 impl BufferInterface for Handle {
     fn map_async(&self, mode: g::MapMode, range: Range<u64>, callback: BufferMapCallback) {
-        callback(
-            self.map(mode, range)
-                .then_some(())
-                .ok_or(g::BufferAsyncError),
-        );
+        self.map(mode, range, callback);
     }
 
     fn get_mapped_range(

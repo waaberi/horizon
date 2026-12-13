@@ -91,6 +91,22 @@ export async function createGpu({ canvas, memory, release }) {
   }
   const message = (ptr, size) => JSON.parse(decoder.decode(bytes(ptr, size).slice()), revive);
 
+  // Browser promises signal the worker asynchronously. The rendering loop
+  // drains completed callback IDs on submission and device polling.
+  let nextCallback = 1;
+  const pending = new Set();
+  const ready = [];
+  function track(promise) {
+    const id = nextCallback++;
+    const finish = result => {
+      pending.delete(action);
+      ready.push(result);
+    };
+    const action = promise.then(() => finish(id), () => finish(-id));
+    pending.add(action);
+    return id;
+  }
+
   // JSPI can yield the worker in the middle of a frame, expiring WebGPU's
   // canvas texture. Keep a stable render target and acquire only at present.
   let surface;
@@ -125,7 +141,9 @@ export async function createGpu({ canvas, memory, release }) {
       while (encoder.encode(JSON.stringify(list)).length > size) list.length >>= 1;
       return output(ptr, size, JSON.stringify(list));
     }),
-    wait_for_queue: new WebAssembly.Suspending(() => device.queue.onSubmittedWorkDone()),
+    wait_for_queue: new WebAssembly.Suspending(() => Promise.all([...pending, device.queue.onSubmittedWorkDone()])),
+    work_done: () => track(device.queue.onSubmittedWorkDone()),
+    completed: () => ready.shift() || 0,
     invoke(target, ptr, size) {
       const [method, ...args] = message(ptr, size);
       if (method === "configure") {
@@ -141,15 +159,7 @@ export async function createGpu({ canvas, memory, release }) {
       const [texture, layout, extent] = message(ptr, size);
       device.queue.writeTexture(texture, bytes(data, len), layout, extent);
     },
-    map_buffer: new WebAssembly.Suspending(async (buffer, mode, offset, size) => {
-      try {
-        await get(buffer).mapAsync(mode, offset, size >>> 0);
-        return true;
-      } catch (error) {
-        console.error("WebGPU buffer mapping failed", error);
-        return false;
-      }
-    }),
+    map_buffer: (buffer, mode, offset, size) => track(get(buffer).mapAsync(mode, offset, size >>> 0)),
     get_range: (buffer, offset, size) => keep(new Uint8Array(get(buffer).getMappedRange(offset, size >>> 0))),
     read_range: (range, ptr, size) => bytes(ptr, size).set(get(range)),
     write_range: (range, ptr, size) => get(range).set(bytes(ptr, size)),
