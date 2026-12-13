@@ -189,6 +189,9 @@ impl Options {
         let installation_side = launch.installation_side();
         let jar_side = launch.jar_side();
         let LaunchArguments { context, rest } = launch;
+        #[cfg(target_os = "wasi")]
+        let sibling = std::path::PathBuf::from("/resources");
+        #[cfg(not(target_os = "wasi"))]
         let sibling = std::env::current_exe()?
             .parent()
             .ok_or("missing executable directory")?

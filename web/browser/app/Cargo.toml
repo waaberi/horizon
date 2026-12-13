@@ -1,0 +1,41 @@
+[package]
+name = "horizon-browser"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "LGPL-3.0-or-later"
+
+# Keep platform overrides out of desktop builds and the native lock file.
+[workspace]
+resolver = "3"
+
+[dependencies]
+horizon-client = { path = "../../../crates/horizon-client", default-features = false, features = ["system-allocator"] }
+horizon-engine-slots = { path = "../../../crates/horizon-engine-slots" }
+mod-vocab = { package = "horizon-mod-vocab", path = "../../../crates/horizon-mod-vocab" }
+horizon-mod-package = { path = "../../../crates/horizon-mod-package" }
+horizon-webgpu = { path = "../gpu" }
+horizon-client-render = { path = "../../../crates/horizon-client-render" }
+
+[patch.crates-io]
+winit = { path = "../window" }
+naga = { path = "../../../third_party/naga" }
+wgpu-hal = { path = "../../../third_party/wgpu-hal" }
+wgpu = { path = "../../../.local/browser-deps/wgpu" }
+wgpu-types = { path = "../../../.local/browser-deps/wgpu-types" }
+libmimalloc-sys = { path = "../../../third_party/libmimalloc-sys" }
+cap-primitives = { path = "../../../.local/browser-deps/cap-primitives" }
+cap-std = { path = "../../../.local/browser-deps/cap-std" }
+cap-fs-ext = { path = "../../../.local/browser-deps/cap-fs-ext" }
+
+[profile.dev]
+debug = 0
+incremental = false
+debug-assertions = false
+overflow-checks = false
+opt-level = 1
+
+[profile.release]
+opt-level = 2
+codegen-units = 32
+strip = "debuginfo"

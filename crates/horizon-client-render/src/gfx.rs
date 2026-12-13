@@ -591,7 +591,7 @@ fn native_multi_draw_limit(adapter: &wgpu::Adapter, multi_draw: bool) -> u32 {
     match adapter.get_info().backend {
         _ if !multi_draw => 0,
         wgpu::Backend::Dx12 => u32::MAX,
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "wasi")))]
         wgpu::Backend::Vulkan => horizon_hdr::vulkan_multi_draw_limit(adapter).unwrap_or(0),
         _ => 0,
     }
@@ -14897,7 +14897,9 @@ impl Renderer {
                     device: self.device.clone(),
                     config: self.config.clone(),
                 };
-                if request.background {
+                // GPU objects cannot leave the WebGPU worker. Read back here
+                // with JSPI, then the normal encoder can save on a CPU worker.
+                if request.background && !cfg!(target_os = "wasi") {
                     if let Err(error) =
                         self.screenshot_readbacks
                             .start(reader, request, buffer, hdr_readback)

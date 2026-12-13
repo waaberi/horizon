@@ -269,7 +269,7 @@ impl Game<'_> {
         self.streaming = streaming;
         self.world = Game::world_for_mods(self.res.facts().air, 0);
         self.save = Arc::new(SaveDir::new(
-            std::env::temp_dir().join("horizon-remote-unused"),
+            horizon_core::temp_dir().join("horizon-remote-unused"),
             horizon_client::save::LevelShape::OVERWORLD,
         ));
         self.inventory = vec![None; 36];
@@ -327,31 +327,37 @@ impl Game<'_> {
         // server included: its guests' chat keys are checked against the
         // player-certificate keys, and remote profiles' `textures`
         // properties against the profile-property keys.
+        #[cfg(target_os = "wasi")]
+        let services_keys = Arc::new(std::sync::Mutex::new(ServicesKeys::Missing));
+        #[cfg(not(target_os = "wasi"))]
         let services_keys = Arc::new(std::sync::Mutex::new(ServicesKeys::Pending));
-        let slot = services_keys.clone();
-        let _ = std::thread::Builder::new()
-            .name("Services keys".into())
-            .spawn(move || {
-                use horizon_server_files::profiles;
-                let keys = profiles::fetch_services_key_sets(&profiles::discovery_url());
-                *slot.lock().unwrap_or_else(|e| e.into_inner()) = match keys {
-                    // Settled when either set landed, so profile-property
-                    // keys can settle skins even with no certificate keys;
-                    // `canValidateProfileKeys()` still checks the
-                    // player-certificate set alone downstream.
-                    Ok(sets)
-                        if !sets.player_certificate.is_empty()
-                            || !sets.profile_property.is_empty() =>
-                    {
-                        ServicesKeys::Ready(sets)
-                    }
-                    Ok(_) => ServicesKeys::Missing,
-                    Err(why) => {
-                        log::error!("Horizon: {why}");
-                        ServicesKeys::Missing
-                    }
-                };
-            });
+        #[cfg(not(target_os = "wasi"))]
+        {
+            let slot = services_keys.clone();
+            let _ = std::thread::Builder::new()
+                .name("Services keys".into())
+                .spawn(move || {
+                    use horizon_server_files::profiles;
+                    let keys = profiles::fetch_services_key_sets(&profiles::discovery_url());
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = match keys {
+                        // Settled when either set landed, so profile-property
+                        // keys can settle skins even with no certificate keys;
+                        // `canValidateProfileKeys()` still checks the
+                        // player-certificate set alone downstream.
+                        Ok(sets)
+                            if !sets.player_certificate.is_empty()
+                                || !sets.profile_property.is_empty() =>
+                        {
+                            ServicesKeys::Ready(sets)
+                        }
+                        Ok(_) => ServicesKeys::Missing,
+                        Err(why) => {
+                            log::error!("Horizon: {why}");
+                            ServicesKeys::Missing
+                        }
+                    };
+                });
+        }
         self.ui.registries.selector_tokens.clear();
         self.replay.connections += 1;
         self.remote = Some(Remote {
@@ -568,7 +574,7 @@ impl Game<'_> {
         self.streaming = streaming;
         self.world = Game::world_for_mods(self.res.facts().air, 0);
         self.save = Arc::new(SaveDir::new(
-            std::env::temp_dir().join("horizon-replay-unused"),
+            horizon_core::temp_dir().join("horizon-replay-unused"),
             horizon_client::save::LevelShape::OVERWORLD,
         ));
         self.inventory = vec![None; 36];

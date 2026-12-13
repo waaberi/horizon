@@ -221,8 +221,8 @@ pub(in crate::game) enum PadEvent {
     Back(PadId),
 }
 
-/// A build without the `controllers` feature (the server build, which must not need libudev): no
-/// hardware pads, only `horizon-ctl pad`'s virtual one.
+/// A build without gilrs. The browser uses the Gamepad API, and a server
+/// build needs no hardware backend for `horizon-ctl pad`'s virtual pad.
 #[cfg(not(feature = "controllers"))]
 mod hardware {
     use super::{super::Game, Pads};
@@ -230,8 +230,42 @@ mod hardware {
     use serde_json::{Value, json};
 
     impl Pads {
+        #[cfg(not(target_os = "wasi"))]
         pub(super) fn read(&mut self) -> PadState {
             PadState::default()
+        }
+        #[cfg(target_os = "wasi")]
+        pub(super) fn read(&mut self) -> PadState {
+            use super::{Connection, Device, GlyphStyle};
+            let Some(pad) = winit::platform::browser::gamepad() else {
+                self.peaks = [[0.0; 2]; 2];
+                if self.device.take().is_some() {
+                    self.connections.push(Connection::Disconnected {
+                        active: self.in_use,
+                    });
+                    self.menu.armed = None;
+                    self.radial.cancel();
+                    self.menu.stop_craft();
+                    self.style = GlyphStyle::Auto;
+                }
+                return PadState::default();
+            };
+            self.style = GlyphStyle::of_device(pad.vendor, pad.product);
+            if self.device.is_none() {
+                self.connections.push(Connection::Connected(self.style));
+            }
+            self.device = Some(Device {
+                name: pad.name,
+                vendor: pad.vendor,
+                product: pad.product,
+            });
+            self.peaks = [pad.left, pad.right];
+            PadState {
+                buttons: pad.buttons,
+                left: pad.left,
+                right: pad.right,
+                triggers: pad.triggers,
+            }
         }
         pub(in crate::game) fn release_hardware(&mut self) {}
     }
@@ -286,7 +320,33 @@ mod hardware {
         pub(super) fn pad_output_off(&mut self) {}
         pub(super) fn pad_output_frame(&mut self) {}
         pub(in crate::game) fn pad_close_output(&mut self) {}
+        #[cfg(not(target_os = "wasi"))]
         pub(super) fn pad_vibrate(&mut self, _: Rumble, _: Pulse) {}
+        #[cfg(target_os = "wasi")]
+        pub(super) fn pad_vibrate(&mut self, _: Rumble, pulse: Pulse) {
+            let settings = &self.settings.controller;
+            let pulse = pulse.scaled(settings.vibration_strength, settings.impulse_strength);
+            winit::platform::browser::rumble(pulse.millis, pulse.strong, pulse.weak);
+        }
+        #[cfg(target_os = "wasi")]
+        pub(super) fn pad_devices_status(&self) -> Value {
+            let pads: Vec<_> = self
+                .pad
+                .device
+                .iter()
+                .map(|pad| {
+                    json!({
+                        "name": pad.name,
+                        "vendor": pad.vendor,
+                        "product": pad.product,
+                        "mapping_source": "standard",
+                        "active": true,
+                    })
+                })
+                .collect();
+            json!({ "backend": true, "controllers": pads })
+        }
+        #[cfg(not(target_os = "wasi"))]
         pub(super) fn pad_devices_status(&self) -> Value {
             json!({ "backend": false, "controllers": [] })
         }

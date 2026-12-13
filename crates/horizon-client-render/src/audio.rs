@@ -849,11 +849,16 @@ impl Drop for StreamDecode {
         self.budget.workers.fetch_sub(1, Ordering::Relaxed);
     }
 }
-/// The open output stream. A build without the `audio` feature (the server build, which must not
-/// need libasound) never has one.
+/// The open output stream. The browser uses an AudioWorklet without linking cpal.
 #[cfg(feature = "audio")]
 type Stream = cpal::Stream;
-#[cfg(not(feature = "audio"))]
+#[cfg(all(target_os = "wasi", not(feature = "audio")))]
+mod browser;
+#[cfg(all(target_os = "wasi", not(feature = "audio")))]
+use browser::Stream;
+#[cfg(all(target_os = "wasi", not(feature = "audio")))]
+pub use browser::set_browser_output;
+#[cfg(not(any(feature = "audio", target_os = "wasi")))]
 type Stream = std::convert::Infallible;
 /// A level sound retained for the network broadcaster, in playback order.
 #[derive(Clone, Debug)]
@@ -1694,8 +1699,8 @@ fn mix_channel(
         }
     }
 }
-// Only the output stream mixes; a build without one (no `audio` feature) never does.
-#[cfg_attr(not(feature = "audio"), allow(dead_code))]
+// Only the output stream mixes; a server build never does.
+#[cfg_attr(not(any(feature = "audio", target_os = "wasi")), allow(dead_code))]
 fn mix(mixer: &mut Mixer, data: &mut [f32], channels: usize, rate: u32) {
     data.fill(0.0);
     if channels == 0 {
@@ -2183,7 +2188,7 @@ fn advance_inaudible(
 /// `HORIZON_NO_AUDIO`, or a virtual screen (`vscreen`), where agents and
 /// harnesses run the game and must stay off the user's speakers.
 /// `HORIZON_AUDIO=1` opens the output anyway (testing into a null sink).
-#[cfg(any(feature = "audio", test))]
+#[cfg(any(feature = "audio", target_os = "wasi", test))]
 fn output_disabled(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<String> {
     if var("HORIZON_NO_AUDIO").is_some() {
         return Some("audio off: HORIZON_NO_AUDIO is set".into());
@@ -2233,7 +2238,7 @@ impl OpenedOutput {
     }
 }
 #[cfg(not(feature = "audio"))]
-type OpenedOutput = std::convert::Infallible;
+type OpenedOutput = Stream;
 
 /// An output stream on `device` in its default configuration, whatever its
 /// sample format: the mixer works in f32 and converts.
@@ -2527,19 +2532,18 @@ impl Audio {
         }
         let mixer = Arc::new(Mutex::new(Mixer::default()));
         let opened = if output {
-            Self::open_named(mixer.clone(), target_device).and_then(|candidate| {
-                #[cfg(feature = "audio")]
-                {
-                    candidate.activate(&mixer, || {})
-                }
-                #[cfg(not(feature = "audio"))]
-                match candidate {}
-            })
+            let candidate = Self::open_named(mixer.clone(), target_device);
+            #[cfg(feature = "audio")]
+            let candidate = candidate.and_then(|output| output.activate(&mixer, || {}));
+            candidate
         } else {
             Err("no output on a dedicated server".into())
         };
-        // Without `audio` a stream can't exist (`Infallible`), so the `Ok` arm never runs.
-        #[cfg_attr(not(feature = "audio"), allow(unreachable_code))]
+        // A server build has no output stream (`Infallible`), so the `Ok` arm never runs.
+        #[cfg_attr(
+            not(any(feature = "audio", target_os = "wasi")),
+            allow(unreachable_code)
+        )]
         let (stream, live): (Option<Stream>, bool) = match opened {
             Ok(v) => (Some(v), true),
             Err(e) => {
@@ -2607,7 +2611,14 @@ impl Audio {
             recorder: capture::Recorder::default(),
         }
     }
-    #[cfg(not(feature = "audio"))]
+    #[cfg(all(target_os = "wasi", not(feature = "audio")))]
+    fn open_named(mixer: Arc<Mutex<Mixer>>, _: &str) -> Result<OpenedOutput> {
+        if let Some(reason) = output_disabled(|name| std::env::var_os(name)) {
+            return Err(reason.into());
+        }
+        Stream::open(mixer)
+    }
+    #[cfg(not(any(feature = "audio", target_os = "wasi")))]
     fn open_named(_: Arc<Mutex<Mixer>>, _: &str) -> Result<OpenedOutput> {
         Err("this build has no sound output (built without the `audio` feature)".into())
     }

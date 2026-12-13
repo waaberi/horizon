@@ -943,7 +943,11 @@ pub(super) fn load_resources(
 /// the next starts read them from one file (arismoko/horizon#1961).
 pub(super) fn write_prepared_files(root: PathBuf) {
     use horizon_core::prepared_files;
-    if prepared_files::open(&root).is_some() || !root.join("horizon-resources.json").is_file() {
+    // The browser already mounts the fetched resources in memory, read-only.
+    if cfg!(target_os = "wasi")
+        || prepared_files::open(&root).is_some()
+        || !root.join("horizon-resources.json").is_file()
+    {
         return;
     }
     let pending = horizon_core::background_writes::begin();

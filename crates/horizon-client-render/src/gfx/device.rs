@@ -1,5 +1,16 @@
 use super::*;
 
+#[cfg(target_os = "wasi")]
+static BROWSER_INSTANCE: std::sync::OnceLock<fn() -> wgpu::Instance> = std::sync::OnceLock::new();
+
+/// The browser executable supplies a WebGPU device bridge in its owning worker.
+#[cfg(target_os = "wasi")]
+pub fn set_browser_instance(create: fn() -> wgpu::Instance) {
+    BROWSER_INSTANCE
+        .set(create)
+        .expect("one renderer per browser worker");
+}
+
 /// The wgpu instance options, without wgpu's validation of indirect draws
 /// in release builds. That validation (meant for untrusted WebGPU content)
 /// copies every indirect draw through a compute pass before the render pass
@@ -92,6 +103,9 @@ pub(crate) fn backend_order(
     wgpu_backend: bool,
 ) -> Vec<wgpu::Backends> {
     use wgpu::Backends;
+    if cfg!(target_os = "wasi") {
+        return vec![Backends::BROWSER_WEBGPU];
+    }
     if os == "macos" || wgpu_backend {
         return vec![Backends::default()];
     }
@@ -109,6 +123,7 @@ pub(crate) fn backend_order(
 }
 fn backends_name(backends: wgpu::Backends) -> &'static str {
     match backends {
+        wgpu::Backends::BROWSER_WEBGPU => "WebGPU",
         wgpu::Backends::VULKAN => "Vulkan",
         wgpu::Backends::DX12 => "DirectX 12",
         wgpu::Backends::GL => "OpenGL",
@@ -561,6 +576,12 @@ async fn open_backend(
     allow_cpu: bool,
 ) -> std::result::Result<Opened, NoDevice> {
     let name = backends_name(backends);
+    #[cfg(target_os = "wasi")]
+    let open = |_: wgpu::Dx12Compiler| {
+        let _ = allow_nonconformant;
+        BROWSER_INSTANCE.get().expect("browser entry point")()
+    };
+    #[cfg(not(target_os = "wasi"))]
     let open = |dx12_compiler| {
         wgpu::Instance::new(instance_descriptor(
             backends,

@@ -744,7 +744,9 @@ impl PostEffects {
         format: wgpu::TextureFormat,
     ) {
         self.use_root(root);
-        if self.preloading.is_some() {
+        // Only the render worker owns the WebGPU device. Let apply() build
+        // any chain we actually need on that worker instead of precompiling.
+        if cfg!(target_os = "wasi") || self.preloading.is_some() {
             return;
         }
         let ids: Vec<String> = ids

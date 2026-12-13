@@ -1539,9 +1539,11 @@ impl Store {
         // partial file of that name is another write's: a fresh name, and that one left alone.
         let mut created = None;
         for _ in 0..1_000 {
-            let part = self
-                .dir
-                .join(format!("{name}.{}-{}.part", std::process::id(), self.parts));
+            let part = self.dir.join(format!(
+                "{name}.{}-{}.part",
+                horizon_core::process_id(),
+                self.parts
+            ));
             self.parts += 1;
             match std::fs::File::options()
                 .write(true)
@@ -1693,9 +1695,12 @@ fn write_loop(mut store: Store, windows: Receiver<Window>, every: Duration) {
         let now = SystemTime::now();
         let refused = match window.to_bytes() {
             Ok(bytes) => store
-                .save(&file_name(&window, now), &bytes, now, |d| {
-                    fs4::available_space(d).ok()
-                })
+                .save(
+                    &file_name(&window, now),
+                    &bytes,
+                    now,
+                    crate::save::available_space,
+                )
                 .err(),
             Err(_) => Some(Refused::Io),
         };

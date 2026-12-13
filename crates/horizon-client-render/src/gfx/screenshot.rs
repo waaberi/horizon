@@ -255,7 +255,7 @@ pub(super) fn publish_new(path: &Path, write: impl FnOnce(&Path) -> Result<()>) 
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp = dir.join(format!(
             ".horizon-screenshot-{}-{n}.tmp",
-            std::process::id()
+            horizon_core::process_id()
         ));
         match std::fs::File::create_new(&temp) {
             Ok(_) => break temp,
