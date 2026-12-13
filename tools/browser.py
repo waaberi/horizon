@@ -107,11 +107,24 @@ def cargo(release):
 
 
 def install(wasm):
+    # Keep serving intact files while Bun builds the worker and the large WASM
+    # file is being copied. A failed build leaves the running site alone.
+    with tempfile.TemporaryDirectory(dir=SITE.parent) as temp:
+        staging = Path(temp)
+        bundle(staging, wasm)
+        for source in staging.rglob("*"):
+            if source.is_file():
+                dest = SITE / source.relative_to(staging)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                source.replace(dest)
+
+
+def bundle(staging, wasm):
     # Chrome reloads the favicon when a game's title changes. Keep the
     # project's mark inline so that even that request stays offline.
     icon = (ROOT / "docs/media/brand/web/favicon.svg").read_bytes()
     template = (SOURCE / "index.html").read_text()
-    (SITE / "index.html").write_text(
+    (staging / "index.html").write_text(
         template.replace(
             "./favicon.svg",
             "data:image/svg+xml;base64," + base64.b64encode(icon).decode(),
@@ -127,7 +140,7 @@ def install(wasm):
     ]:
         path = SOURCE / name
         for src in path.glob("*.js") if path.is_dir() else [path]:
-            dst = SITE / src.relative_to(SOURCE)
+            dst = staging / src.relative_to(SOURCE)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
     # Workers can spawn even after the static host disappears. The browser
@@ -139,13 +152,13 @@ def install(wasm):
             SOURCE / "game-worker.js",
             "--target=browser",
             "--outfile",
-            SITE / "game-worker.js",
+            staging / "game-worker.js",
         ],
         cwd=ROOT,
         check=True,
     )
     if wasm:
-        shutil.copyfile(wasm, SITE / "horizon.wasm")
+        shutil.copyfile(wasm, staging / "horizon.wasm")
 
 
 class Static(http.server.SimpleHTTPRequestHandler):
