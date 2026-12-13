@@ -1,4 +1,5 @@
 import { startFileSystem } from './wasi/index.js';
+import { request } from './wasi/resources.js';
 import { attachWindow, canvasSize } from './window/host.js';
 import { createAudio } from './audio/index.js';
 import { requestAdapter } from './gpu/index.js';
@@ -20,40 +21,15 @@ function download(file) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-async function request(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${url} failed with HTTP ${response.status}`);
-  return response;
-}
-
-async function resources() {
-  const manifest = await (await request('./resources.json')).json();
-  const size = manifest.reduce((sum, [, length]) => sum + length, 0);
-  const bytes = new Uint8Array(new SharedArrayBuffer(size));
-  const reader = (await request('./resources.bin')).body.getReader();
-  let offset = 0;
-  progress.max = size;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    bytes.set(value, offset);
-    offset += value.byteLength;
-    const mib = Math.floor(offset / 1048576);
-    if (Math.floor(progress.value / 1048576) !== mib) {
-      progress.value = offset;
-      status.textContent = `Loading resources · ${mib} / ${Math.ceil(size / 1048576)} MiB`;
-    }
+function showProgress({ loaded, size }) {
+  if (loaded === size) {
+    progress.removeAttribute('value');
+    status.textContent = 'Preparing Horizon…';
+  } else {
+    progress.max = size;
+    progress.value = loaded;
+    status.textContent = `Loading resources · ${Math.floor(loaded / 1048576)} / ${Math.ceil(size / 1048576)} MiB`;
   }
-  if (offset !== size) throw new Error('Incomplete resources. Rebuild the local asset pack.');
-  offset = 0;
-  const assets = new Map();
-  for (const [path, length] of manifest) {
-    assets.set(path, bytes.subarray(offset, offset + length));
-    offset += length;
-  }
-  progress.removeAttribute('value');
-  status.textContent = 'Preparing Horizon…';
-  return assets;
 }
 
 function launchArgs({ width, height }) {
@@ -111,6 +87,7 @@ async function start() {
     sound.hidden = false;
   }
   let module;
+  const opening = startFileSystem({ memory, onError: stop, onDownload: download, onProgress: showProgress });
   async function stop(error) {
     if (stopped) return;
     stopped = true;
@@ -120,7 +97,7 @@ async function start() {
     for (const worker of workers) worker.terminate();
     if (url) URL.revokeObjectURL(url);
     try {
-      await Promise.all([fs?.close(), audio.close()]);
+      await Promise.all([opening.then(files => files.close()), audio.close()]);
     } catch (e) {
       error ??= e;
     }
@@ -161,12 +138,12 @@ async function start() {
     return worker;
   }
   try {
-    const [compiled, assets, script] = await Promise.all([
-      WebAssembly.compileStreaming(request('./horizon.wasm')), resources(),
+    const [compiled, files, script] = await Promise.all([
+      WebAssembly.compileStreaming(request('./horizon.wasm')), opening,
       request('./game-worker.js').then(r => r.blob()),
     ]);
     module = compiled;
-    fs = await startFileSystem({ memory, assets, onError: stop, onDownload: download });
+    fs = files;
     url = URL.createObjectURL(script);
     status.textContent = 'Starting the game…';
     const { width, height } = canvasSize(canvas);

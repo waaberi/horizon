@@ -10,7 +10,7 @@ export async function withBrowser(files, run, options = {}, contextOptions = {})
   try {
     const context = await browser.newContext(contextOptions);
     if (!files.has('/')) files.set('/', ['text/html', '<!doctype html><title>Horizon test</title>']);
-    for (const name of ['files', 'worker', 'index']) {
+    for (const name of ['files', 'worker', 'index', 'resources']) {
       const url = new URL(`../../web/browser/wasi/${name}.js`, import.meta.url);
       files.set(`/wasi/${name}.js`, ['text/javascript', readFileSync(url)]);
     }

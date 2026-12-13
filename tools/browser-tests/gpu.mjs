@@ -22,6 +22,7 @@ const output = execFileSync('cargo', [
 const executable = output.trim().split('\n').map(line => JSON.parse(line))
   .find(item => item.target?.name === 'gpu' && item.executable).executable;
 const files = new Map([
+  ['/resources.json', ['application/json', '[]']],
   ['/', ['text/html', '<!doctype html><canvas width="64" height="64"></canvas>']],
   ['/test.wasm', ['application/wasm', readFileSync(executable)]],
   ['/test.js', ['text/javascript', `
@@ -42,7 +43,7 @@ const files = new Map([
     };
   `]],
 ]);
-for (const name of ['gpu/index', 'wasi/index', 'wasi/worker', 'wasi/files']) {
+for (const name of ['gpu/index', 'wasi/index', 'wasi/worker', 'wasi/files', 'wasi/resources']) {
   files.set(`/${name}.js`, ['text/javascript', readFileSync(join(root, `${name}.js`))]);
 }
 const browser = await chromium.launch({
@@ -69,7 +70,7 @@ try {
   await page.evaluate(async hardware => {
     const { startFileSystem } = await import('/wasi/index.js');
     const memory = new WebAssembly.Memory({ initial: 512, maximum: 65536, shared: true });
-    const fs = await startFileSystem({ memory, assets: new Map(), database: 'gpu-fixture' });
+    const fs = await startFileSystem({ memory, database: 'gpu-fixture' });
     const worker = new Worker('/test.js', { type: 'module' });
     try {
       if (hardware) {

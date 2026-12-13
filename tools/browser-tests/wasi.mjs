@@ -1,6 +1,7 @@
 // node tools/browser-tests/wasi.mjs [--large]
 // Needs Rust with wasm32-wasip1-threads and a Playwright Chromium install or CHROME_BINARY.
 // All requests are fulfilled in process. No backend, user profile or game resources.
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,8 @@ try {
     join(import.meta.dirname, 'wasi.rs'), '-o', guest,
   ], { stdio: 'inherit' });
   const files = new Map([
+    ['/resources.json', ['application/json', JSON.stringify([['other', 3], ['test', 5]])]],
+    ['/resources.bin', ['application/octet-stream', 'abcasse']],
     ['/guest.wasm', ['application/wasm', readFileSync(guest)]],
     ['/guest.js', ['text/javascript', `
       import { createWasi, WasiExit } from '/wasi/index.js';
@@ -41,9 +44,8 @@ try {
       const { startFileSystem } = await import('/wasi/index.js');
       const module = await WebAssembly.compileStreaming(fetch('/guest.wasm'));
       const memory = new WebAssembly.Memory({ initial: 64, maximum: 65536, shared: true });
-      const assets = new Map([['test', new TextEncoder().encode('asset')]]);
       const downloads = [];
-      const options = { memory, assets, database: 'wasi-fixture', onDownload: file => downloads.push(file) };
+      const options = { memory, database: 'wasi-fixture', onDownload: file => downloads.push(file) };
       const fs = await startFileSystem(options);
       const workers = [];
       try {
@@ -85,6 +87,10 @@ try {
         if (mode !== 'create') await fs.close();
       }
     }, { mode, large: process.argv.includes('--large') });
+    // A truncated download must fail before the client starts and leave the
+    // save database available for a retry with the complete pack.
+    await assert.rejects(run('create'), /Incomplete resources/);
+    files.set('/resources.bin', ['application/octet-stream', 'abcasset']);
     await run('create');
     await page.reload();
     await run('rename');
