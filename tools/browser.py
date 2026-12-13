@@ -14,12 +14,12 @@ import tempfile
 import urllib.parse
 
 import browser_deps
+import lab
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = lab.ROOT
 SOURCE = ROOT / "web/browser"
 SITE = ROOT / ".local/browser"
 TARGET = "wasm32-wasip1-threads"
-RESOURCES = ROOT / ".local/horizon-client/26.3"
 
 
 def files(root):
@@ -189,7 +189,7 @@ def main():
         default="run",
     )
     parser.add_argument("--port", default=3000, type=int)
-    parser.add_argument("--resources", type=Path, default=RESOURCES)
+    parser.add_argument("--resources", type=Path, default=lab.RESOURCES)
     parser.add_argument("--wasm", type=Path, help="install an existing WASI build")
     parser.add_argument("--release", action="store_true")
     args = parser.parse_args()
