@@ -867,9 +867,9 @@ impl Package {
                 .take(MAX_WASM + 1)
                 .read_to_end(&mut bytes)
         } else {
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
             return Err("archive I/O is unavailable on wasm32".into());
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             {
                 let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
                 let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
@@ -952,9 +952,9 @@ impl Package {
                     path.display()
                 ));
             }
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
             return Err("archive I/O is unavailable on wasm32".into());
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             {
                 let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
                 let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
@@ -981,12 +981,12 @@ impl Package {
     /// [`read_zip`](Self::read_zip) applies, so what a caller mounts is what these checks read
     /// rather than a pathname that may hold another package by the time it is opened again.
     pub fn read_stream<R: Read + std::io::Seek>(reader: R) -> Result<Self, String> {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
         {
             let _ = reader;
             Err("archive I/O is unavailable on wasm32".into())
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
         {
             let mut zip = zip::ZipArchive::new(reader).map_err(|e| e.to_string())?;
             Self::read_zip(&mut zip)
@@ -994,13 +994,13 @@ impl Package {
     }
 
     /// Read and validate an archive, including all selected source and resource entries.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     pub fn read_zip<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> Result<Self, String> {
         Self::read_zip_with(zip, Rules::Current)
     }
 
     /// [`Self::read_zip`] under `rules`.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     pub fn read_zip_with<R: Read + std::io::Seek>(
         zip: &mut zip::ZipArchive<R>,
         rules: Rules,
@@ -1185,14 +1185,14 @@ impl Package {
         if path.is_dir() {
             return path.join(MANIFEST).is_file();
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
         {
             std::fs::File::open(path)
                 .ok()
                 .and_then(|f| zip::ZipArchive::new(f).ok())
                 .is_some_and(|mut zip| zip.by_name(MANIFEST).is_ok())
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
         false
     }
     /// Select and validate a flat project's source and resource files deterministically.
@@ -1278,14 +1278,14 @@ impl Package {
     }
 
     /// Pack a flat project, selecting its source and resource files deterministically.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     pub fn pack_directory(root: &Path) -> Result<Vec<u8>, String> {
         Self::pack_directory_with(root, None)
     }
 
     /// The bytes of entry `name` in the `.hmod` at `path`, refused past `most` bytes; `None` when
     /// it has no such entry.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     pub fn entry(path: &Path, name: &str, most: u64) -> Result<Option<Vec<u8>>, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1306,7 +1306,7 @@ impl Package {
     }
 
     /// [`Package::pack_directory`], carrying `uses` as the package's [`USES_FILE`] table when given.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     pub fn pack_directory_with(root: &Path, uses: Option<&[u8]>) -> Result<Vec<u8>, String> {
         let package = Self::read(root)?;
         let mut files = package.directory_files(root)?;
@@ -1323,7 +1323,7 @@ impl Package {
     }
 
     /// The `.hmod` bytes for `manifest_text` and selected project files.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     pub fn write_files(manifest_text: &str, files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
         use std::io::Write;
         let manifest = Manifest::parse(manifest_text)?;

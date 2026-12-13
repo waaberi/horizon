@@ -15,7 +15,7 @@ pub mod obj;
 pub mod palette;
 pub mod resolve;
 pub mod resource_source;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod zip;
 
 pub use json::DecodeError;

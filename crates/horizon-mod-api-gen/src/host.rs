@@ -547,6 +547,11 @@ pub(super) fn game_forwarders(root: &Path) -> Result<String, String> {
                         "mod_api::__private::check_access({name:?}, mod_api::__private::LoadAccess::{level});"
                     )
                 };
+                // A browser host compiles for wasm32 too. Mirror the trait's
+                // target gates so it implements only the methods that exist.
+                for gate in entry.attrs.iter().filter(|a| a.path().is_ident("cfg")) {
+                    writeln!(code, "{}", gate.to_token_stream()).unwrap();
+                }
                 code.push_str(&format!("{sig} {{ {access} {setup} {call} }}\n"));
             }
             code.push_str("}\n");

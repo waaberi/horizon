@@ -52,3 +52,24 @@ pub use version::VANILLA_VERSION;
 
 /// Queried loot table id before a root roll finishes, or for an unnamed root.
 pub const UNKNOWN_LOOT_TABLE: &str = "neoforge:unknown_loot_table";
+
+/// WASI virtualizes one filesystem per browser instance and has no process ID.
+#[cfg(target_os = "wasi")]
+pub fn process_id() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        std::env::var("HORIZON_INSTANCE_ID")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1)
+    })
+}
+
+#[cfg(not(target_os = "wasi"))]
+pub use std::{env::temp_dir, process::id as process_id};
+
+/// The browser's in-memory scratch directory is never persisted.
+#[cfg(target_os = "wasi")]
+pub fn temp_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from("/tmp")
+}
