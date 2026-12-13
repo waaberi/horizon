@@ -19,10 +19,12 @@ async function run({ module, memory, ids, port, canvas, args, env, shared, tid, 
   });
   const window = windowImports({ memory, canvas });
   const displayed = [];
-  function display(image, width) {
+  function display(pixels, width, stride) {
     return new Promise(resolve => {
       displayed.push(resolve);
-      postMessage({ image, width }, [image.data.buffer]);
+      // Chromium serializes ImageData's pixels even with its buffer in the
+      // transfer list. Transfer the typed array itself in both directions.
+      postMessage({ pixels, width, stride }, [pixels.buffer]);
     });
   }
   const gpu = await createGpu({

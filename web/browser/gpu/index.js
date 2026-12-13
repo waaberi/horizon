@@ -21,14 +21,15 @@ function copiedFrames(device, display) {
   return async surface => {
     const { width, height } = surface;
     const stride = Math.ceil(width / 64) * 64; // WebGPU rows are aligned to 256 bytes.
+    const size = stride * height * 4;
     const slot = slots[next];
     next ^= 1;
-    if (slot.image?.width !== stride || slot.image.height !== height) {
+    if (slot.pixels?.byteLength !== size) {
       slot.buffer?.destroy();
       slot.buffer = device.createBuffer({
-        size: stride * height * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
       });
-      slot.image = new ImageData(stride, height);
+      slot.pixels = new Uint8ClampedArray(size);
     }
     const commands = device.createCommandEncoder();
     commands.copyTextureToBuffer(
@@ -36,9 +37,9 @@ function copiedFrames(device, display) {
     );
     device.queue.submit([commands.finish()]);
     await slot.buffer.mapAsync(GPUMapMode.READ);
-    slot.image.data.set(new Uint8Array(slot.buffer.getMappedRange()));
+    slot.pixels.set(new Uint8Array(slot.buffer.getMappedRange()));
     slot.buffer.unmap();
-    slot.image = await display(slot.image, width);
+    slot.pixels = await display(slot.pixels, width, stride);
   };
 }
 
