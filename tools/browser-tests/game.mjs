@@ -1,0 +1,159 @@
+// node tools/browser-tests/game.mjs [--direct | --copy] after tools/browser.py build.
+// Exercise the installed WebAssembly and private resources in a fresh profile.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+
+const scratch = mkdtempSync(join(tmpdir(), 'horizon-game-'));
+const env = { ...process.env, HORIZON_LAUNCHER_NO_SELF_UPDATE: '1', HORIZON_NO_AUDIO: '1' };
+for (const key of ['HORIZON_HOME', 'HORIZON_LAUNCHER_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
+  env[key] = mkdtempSync(join(scratch, key));
+}
+const display = process.argv.includes('--direct') ? '&display=direct' :
+  process.argv.includes('--copy') ? '&display=copy' : '';
+const problems = [];
+let host, origin, browser, page;
+
+async function serve() {
+  host = spawn('python3', ['tools/browser.py', 'serve', '--port', origin?.port ?? '0'], {
+    cwd: new URL('../../', import.meta.url), env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let logs = '';
+  host.stderr.on('data', chunk => { logs += chunk; });
+  const [line] = await Promise.race([
+    once(host.stdout, 'data'),
+    once(host, 'exit').then(code => { throw Error(`Static host exited ${code}: ${logs}`); }),
+  ]);
+  const address = new URL(String(line).match(/http:\/\/localhost:\d+\//)[0]);
+  if (origin) assert.equal(address.origin, origin.origin);
+  origin = address;
+}
+
+async function stopHost() {
+  if (!host || host.exitCode !== null || host.signalCode !== null) return;
+  const exited = once(host, 'exit');
+  host.kill();
+  await exited;
+  host = undefined;
+}
+
+// Canvas controls become interactive only once the game finishes loading.
+// The browser also needs a fresh gesture to capture the pointer.
+async function clickUntil(x, y, ready) {
+  const timer = setInterval(() => page.mouse.click(x, y).catch(() => {}), 1000);
+  try {
+    await page.waitForFunction(ready);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+async function enterWorld(reload) {
+  await serve();
+  await page.context().setOffline(false);
+  if (reload) await page.reload();
+  else await page.goto(origin + '?world=Browser&seed=42&creative' + display);
+  await page.waitForFunction(() => document.querySelector('#loading').hidden ||
+    !document.querySelector('#reload').hidden);
+  assert.equal(await page.locator('#reload').isVisible(), false, await page.locator('#status').textContent());
+  await page.context().setOffline(true);
+  await stopHost();
+  assert.equal(await page.evaluate(() => navigator.onLine), false);
+  console.log('Static host stopped. Waiting for the offline world.');
+  await clickUntil(640, 360, () => document.pointerLockElement || !document.querySelector('#reload').hidden);
+  assert.ok(await page.evaluate(() => !!document.pointerLockElement), await page.locator('#status').textContent());
+  // A compositor can lose the canvas even while the worker is still rendering
+  // valid frames, advancing the simulation and producing audio.
+  await page.waitForFunction(() => {
+    const ctx = new OffscreenCanvas(32, 18).getContext('2d');
+    ctx.drawImage(document.querySelector('#game'), 0, 0, 32, 18);
+    const pixels = ctx.getImageData(0, 0, 32, 18).data;
+    return new Set(new Uint32Array(pixels.buffer)).size > 32;
+  }, undefined, { timeout: 15000, polling: 200 });
+}
+
+// F3+C copies a teleport command with the player's actual coordinates.
+async function location() {
+  await page.evaluate(() => { window.copied = ''; });
+  await page.keyboard.press('F3+c');
+  await page.waitForFunction(() => window.copied, undefined, { timeout: 10000 });
+  const text = await page.evaluate(() => window.copied);
+  assert.match(text, /^\/execute in minecraft:overworld run tp @s /);
+  const xyz = text.split(' ').slice(-5, -2).map(Number);
+  assert.ok(xyz.every(Number.isFinite));
+  return xyz;
+}
+
+try {
+  browser = await chromium.launch({
+    executablePath: process.env.CHROME_BINARY,
+    env, headless: true, args: ['--enable-gpu', '--enable-features=Vulkan', '--mute-audio'],
+  });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+  context.setDefaultTimeout(120000);
+  await context.addInitScript(() => {
+    // Observe browser output without touching the user's clipboard or speakers.
+    navigator.clipboard.writeText = async text => { window.copied = text; };
+    const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (to, ...args) {
+      if (to === this.context.destination) {
+        const meter = this.context.createAnalyser();
+        const samples = new Float32Array(meter.fftSize);
+        connect.call(this, meter);
+        const check = () => {
+          meter.getFloatTimeDomainData(samples);
+          if (samples.some(v => Math.abs(v) > 0.0001)) window.heardAudio = true;
+          else requestAnimationFrame(check);
+        };
+        check();
+      }
+      return connect.call(this, to, ...args);
+    };
+  });
+  context.on('request', request => {
+    const url = new URL(request.url());
+    if (url.origin !== origin.origin || (!host && url.protocol !== 'blob:')) problems.push(request.url());
+  });
+  page = await context.newPage();
+  page.on('websocket', socket => problems.push(socket.url()));
+  page.on('crash', () => problems.push('Renderer crashed'));
+  page.on('pageerror', error => problems.push(error.message));
+  page.on('console', m => { if (m.type() === 'error') problems.push(m.text()); });
+
+  await enterWorld(false);
+  const start = await location();
+  await page.keyboard.press('a', { delay: 950 });
+  await page.waitForTimeout(600); // Let walking momentum settle before saving.
+  const moved = await location();
+  console.log('Offline movement', start, 'to', moved);
+  const horizontal = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2]);
+  assert.ok(horizontal(start, moved) > 1, 'Strafing did not move the player');
+
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.pointerLockElement);
+  await page.mouse.click(630, 522); // Save and Quit to Title.
+  await clickUntil(800, 646, () => !document.querySelector('#reload').hidden); // Quit Game.
+  assert.equal(await page.locator('#status').textContent(), 'Game closed');
+  assert.ok(await page.evaluate(() => window.heardAudio), 'Audio output stayed silent');
+  assert.deepEqual(problems, []);
+
+  await enterWorld(true);
+  const restored = await location();
+  console.log('Restored position', restored);
+  assert.ok(horizontal(moved, restored) < 0.5, 'Reload did not restore the saved position');
+  assert.deepEqual(problems, []);
+  console.log('Offline movement, audio, save and reload passed.');
+} catch (error) {
+  if (process.env.KEEP) await page?.screenshot({ path: join(scratch, 'failed.png'), timeout: 5000 }).catch(() => {});
+  console.error(problems.slice(0, 5));
+  throw error;
+} finally {
+  await browser?.close();
+  await stopHost();
+  if (process.env.KEEP) console.log('Scratch directory', scratch);
+  else rmSync(scratch, { recursive: true, force: true });
+}
