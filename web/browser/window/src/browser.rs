@@ -1,0 +1,55 @@
+//! DOM peripherals outside of winit's event model. Only the game worker
+//! handles these events. Authentication, simulation and saves do not use them.
+use serde::Deserialize;
+use std::cell::RefCell;
+
+#[derive(Clone, Deserialize)]
+pub struct Gamepad {
+    pub name: String,
+    pub vendor: Option<u16>,
+    pub product: Option<u16>,
+    pub buttons: u32,
+    pub left: [f32; 2],
+    pub right: [f32; 2],
+    pub triggers: [f32; 2],
+}
+
+thread_local! {
+    static PAD: RefCell<Option<Gamepad>> = const { RefCell::new(None) };
+    static PASTE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn set_gamepad(pad: Option<Gamepad>) {
+    PAD.set(pad);
+}
+
+pub fn gamepad() -> Option<Gamepad> {
+    PAD.with_borrow(Clone::clone)
+}
+
+pub(crate) fn with_paste(text: String, dispatch: impl FnOnce()) {
+    PASTE.set(Some(text));
+    dispatch();
+    PASTE.set(None);
+}
+
+/// Never asks for permission to read the clipboard. Only the DOM paste
+/// event currently being sent to the application carries any clipboard data.
+pub fn paste_text() -> Option<String> {
+    PASTE.with_borrow(Clone::clone)
+}
+
+#[link(wasm_import_module = "horizon_window")]
+unsafe extern "C" {
+    fn window_copy(ptr: *const u8, len: usize);
+    fn window_rumble(millis: u32, strong: f32, weak: f32);
+}
+
+pub fn copy_text(text: &str) {
+    // SAFETY: The host copies the UTF-8 text before returning to WASM.
+    unsafe { window_copy(text.as_ptr(), text.len()) }
+}
+
+pub fn rumble(millis: u32, strong: f32, weak: f32) {
+    unsafe { window_rumble(millis, strong, weak) }
+}
