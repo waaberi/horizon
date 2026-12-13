@@ -49,7 +49,7 @@ async function resources() {
 
 function launchArgs({ width, height }) {
   const args = ['horizon-client', '--developer-single-player', '--resources', '/resources', '--game-dir', '/game',
-    '--width', String(width), '--height', String(height), '--render-distance', '4'];
+    '--width', String(width), '--height', String(height)];
   const params = new URLSearchParams(location.search);
   const world = params.get('world');
   if (world) {
