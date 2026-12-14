@@ -7,6 +7,7 @@ use super::*;
 /// CPU-only startup data, owned by one loader generation. No file reads or
 /// model baking are needed when the event loop installs this bundle.
 pub(super) struct GameCpuResources {
+    pub(super) structure_spawns: horizon_client::mobs::spawn_selection::StructureSpawns,
     pub(super) painting_variants: paintings::PaintingVariants,
     pub(super) frame_model: frames::FrameModel,
     pub(super) glow_frame_model: frames::FrameModel,
@@ -79,6 +80,7 @@ impl GameCpuResources {
         };
         let model = |key| document.and_then(|document| document.model(key));
         let (
+            structure_spawns,
             painting_variants,
             frames,
             armor_stand_assets,
@@ -113,6 +115,7 @@ impl GameCpuResources {
                 Ok::<_, String>(creative)
             });
             (
+                horizon_client::mobs::spawn_selection::StructureSpawns::load(root),
                 painting_variants
                     .join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
@@ -143,6 +146,7 @@ impl GameCpuResources {
             glow_map_frame_model,
         ] = frames;
         Ok(Self {
+            structure_spawns,
             painting_variants,
             frame_model,
             glow_frame_model,
@@ -165,14 +169,20 @@ impl GameCpuResources {
     }
 }
 
+/// Pack data a windowed launch can prepare before the loading screen stops drawing.
+pub(super) struct WindowResources {
+    pub(super) textures: horizon_client::gfx::PreparedTextures,
+    pub(super) sounds: horizon_client::sound_events::SoundRegistry,
+    pub(super) language: horizon_client::lang::Language,
+}
+
 /// The data the background loader produces for `Game::new`.
 pub(super) struct Loaded {
     pub(super) game_cpu: Option<GameCpuResources>,
     /// The one parsed `entity-models.json`, for the handoff `Game::new` does
     /// itself on the synchronous launch.
     pub(super) entity_models: Option<Arc<horizon_client::mobs::EntityModelDocument>>,
-    pub(super) renderer_cpu: Option<horizon_client::gfx::PreparedTextures>,
-    pub(super) sounds: Option<horizon_client::sound_events::SoundRegistry>,
+    pub(super) window: Option<WindowResources>,
     pub(super) root: PathBuf,
     pub(super) pack_error: Option<String>,
     pub(super) resources: Arc<Resources>,

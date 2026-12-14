@@ -93,8 +93,8 @@ use loading_window::{
     build_renderer, loading_frame, loading_renderer, prepare_renderer_textures, start_game,
 };
 use resource_loader::{
-    EntityModels, GameCpuResources, Loaded, LoaderMsg, PendingWorldEntry, WorldRestLoader,
-    run_loading, write_report,
+    EntityModels, GameCpuResources, Loaded, LoaderMsg, PendingWorldEntry, WindowResources,
+    WorldRestLoader, run_loading, write_report,
 };
 use window_handler::ClientQuit;
 // `Action` here is the title screen's buttons (`title::Action`).
@@ -11693,9 +11693,7 @@ impl<'a> Game<'a> {
         );
         let resource_source = pack.source.clone();
         let mut game = Game {
-            structure_spawns: horizon_client::mobs::spawn_selection::StructureSpawns::load(
-                &options.resources,
-            ),
+            structure_spawns: prepared.structure_spawns,
             world_biomes: None,
             world_biomes_base: None,
             res: res.clone(),

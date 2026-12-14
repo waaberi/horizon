@@ -66,6 +66,13 @@ fn worker_prepares_owned_models_and_inventory_before_handoff() {
     }]"#,
     )
     .unwrap();
+    let structures = root.join("data/example/worldgen/structure");
+    std::fs::create_dir_all(&structures).unwrap();
+    std::fs::write(
+        structures.join("tower.json"),
+        r#"{"spawn_overrides":{"monster":{"bounding_box":"piece","spawns":[]}}}"#,
+    )
+    .unwrap();
     let worker_root = root.clone();
     let prepared = std::thread::spawn(move || {
         GameCpuResources::load(
@@ -78,6 +85,13 @@ fn worker_prepares_owned_models_and_inventory_before_handoff() {
     .unwrap()
     .unwrap();
     std::fs::remove_dir_all(&root).unwrap();
+    assert!(
+        prepared
+            .structure_spawns
+            .get("example:tower", "monster")
+            .unwrap()
+            .piece
+    );
     assert!(prepared.crystal_model.is_some());
     assert!(prepared.cushion_model.is_some());
     let models = &prepared.entity_models;

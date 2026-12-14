@@ -115,16 +115,19 @@ fn a_server_role_load_prepares_no_window_textures() {
     .unwrap();
     let Loaded {
         game_cpu,
-        renderer_cpu,
+        window,
         rest_loader,
         ..
     } = loaded;
     if let Some(rest) = rest_loader {
         let _ = rest.handle.join();
     }
-    assert!(game_cpu.is_some(), "the game's handoff tables still prepare");
     assert!(
-        renderer_cpu.is_none(),
-        "a server role prepares no window textures"
+        game_cpu.is_some(),
+        "the game's handoff tables still prepare"
+    );
+    assert!(
+        window.is_none(),
+        "a server role prepares no window resources"
     );
 }

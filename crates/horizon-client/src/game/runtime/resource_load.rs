@@ -926,11 +926,11 @@ pub(super) fn load_resources(
     Ok(Loaded {
         game_cpu,
         entity_models,
-        renderer_cpu,
-        // Walking sounds/ makes thousands of synchronous filesystem calls
-        // in the browser. Only opening the device needs the window thread.
-        sounds: (cfg!(target_os = "wasi") && menu && !headless)
-            .then(|| horizon_client::sound_events::SoundRegistry::load(&pack.source)),
+        window: renderer_cpu.map(|textures| WindowResources {
+            textures,
+            sounds: horizon_client::sound_events::SoundRegistry::load(&pack.source),
+            language: horizon_client::lang::Language::load(&[&pack.source], &settings.language),
+        }),
         root,
         pack_error,
         resources,

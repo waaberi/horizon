@@ -366,19 +366,14 @@ impl Loading {
         options.server = None;
         let gui = self.gui.take().ok_or("missing menu bundle")?;
         let window = self.window.clone().ok_or("window closed")?;
-        // Keep the loader's device and swap in the real textures in one step. The loading
-        // screen draws no frame after this. Transfer the atlas on the web and free it
-        // before a replacement upload elsewhere, so a phone never holds both (#15608).
+        let WindowResources {
+            mut textures,
+            sounds,
+            mut language,
+        } = loaded.window.ok_or("missing window resources")?;
         let mut previous = self.renderer.take();
         if let Some(renderer) = &mut previous {
-            renderer.release_surface();
-            #[cfg(target_os = "wasi")]
-            if let Some(prepared) = &mut loaded.renderer_cpu {
-                prepared.take_loading_atlas(renderer);
-            }
-            if let Some(atlas) = &renderer.hud.atlas_texture {
-                atlas.destroy();
-            }
+            renderer.finish_loading(&mut textures);
         }
         let renderer_at = Instant::now();
         let renderer = startup::time("renderer.world", || {
@@ -388,7 +383,7 @@ impl Loading {
                 &loaded.pack,
                 &gui,
                 previous.as_ref(),
-                loaded.renderer_cpu,
+                Some(textures),
                 self.settings.horizon.effective_api(),
                 self.settings.horizon.translucent_batching,
                 self.settings.vsync,
@@ -409,21 +404,14 @@ impl Loading {
             self.started.elapsed().as_millis()
         );
         let renderer_ms = renderer_at.elapsed().as_millis();
-        // Audio is created on the main thread, after the core is ready.
-        let audio = if !options.execution_role.is_client() {
-            Audio::silent(&loaded.pack.source)
-        } else if let Some(sounds) = loaded.sounds {
-            Audio::with_sounds(&loaded.pack.source, &self.settings.sound_device, sounds)
-        } else {
-            Audio::with_device(&loaded.pack.source, &self.settings.sound_device)
-        };
-        // The menu read its language from the prepared root alone (`set_root`) and
-        // `load_resources` skips it on this path: read it again with the mods' layers, in the
-        // language picked in the menu.
-        horizon_client::lang::set(horizon_client::lang::Language::load(
-            &[&loaded.pack.source],
-            &horizon_client::lang::code(),
-        ));
+        // Opening the device and publishing the language stay on the window thread.
+        let audio = Audio::with_sounds(&loaded.pack.source, &self.settings.sound_device, sounds);
+        // The player can still change the language while the loader is working.
+        let code = horizon_client::lang::code();
+        if language.code != code {
+            language = horizon_client::lang::Language::load(&[&loaded.pack.source], &code);
+        }
+        horizon_client::lang::set(language);
         let pack_error = loaded.pack_error.or_else(|| self.pack_error.take());
         // The game borrows its shared resources for the process's lifetime,
         // like the single copy an integrated server would share.

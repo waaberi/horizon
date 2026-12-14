@@ -2817,13 +2817,6 @@ impl PreparedTextures {
         }
     }
 
-    /// Move the menu's existing atlas into this device's first world renderer.
-    /// A pack reload always uploads its own pixels.
-    #[cfg(target_os = "wasi")]
-    pub fn take_loading_atlas(&mut self, renderer: &mut Renderer) {
-        self.loading_atlas = renderer.hud.atlas_texture.take();
-    }
-
     /// With the resource packs' LabPBR `normals` and `specular` maps (`layers` layers of
     /// `size`, as `RenderAssets` holds them; nothing when empty).
     pub fn with_pbr(mut self, normals: &[u8], specular: &[u8], size: u32, layers: u32) -> Self {
@@ -6009,6 +6002,17 @@ impl Renderer {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             self.surface.take().and_then(|s| Arc::try_unwrap(s).ok());
+    }
+    /// Hand the loading screen's device and surface to the first world renderer.
+    /// Reuse the menu atlas on the web. Free it before a replacement upload
+    /// elsewhere so a phone never holds both (#15608).
+    pub fn finish_loading(&mut self, next: &mut PreparedTextures) {
+        self.release_surface();
+        if cfg!(target_os = "wasi") {
+            next.loading_atlas = self.hud.atlas_texture.take();
+        } else if let Some(atlas) = &self.hud.atlas_texture {
+            atlas.destroy();
+        }
     }
     /// Reattach a window after surface loss or a failed renderer replacement.
     pub fn recreate_surface(&mut self) -> Result<()> {
