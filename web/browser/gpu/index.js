@@ -1,9 +1,33 @@
 // Browser half of the wgpu custom backend. The game worker owns the device,
 // canvas and GPU handles. Releasing a final Arc on a helper worker is allowed
 // when its host forwards the ID back to the game worker.
+// Green has the same offset in RGBA and BGRA. A working canvas can read
+// back as (0, 254, 0) in Helium, so allow one step per channel.
+function showsGreen(source) {
+  const check = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+  check.drawImage(source, 0, 0);
+  const [r, g, b] = check.getImageData(0, 0, 1, 1).data;
+  return r <= 1 && g >= 254 && b <= 1;
+}
+
+// Accelerated 2D can also present black. Only request a CPU-backed canvas
+// when the browser can't copy a pixel between canvases.
+export function copyContext(canvas) {
+  let readable = false;
+  try {
+    const probe = new OffscreenCanvas(1, 1).getContext("2d", { alpha: false });
+    probe.fillStyle = "#0f0";
+    probe.fillRect(0, 0, 1, 1);
+    readable = showsGreen(probe.canvas);
+  } catch {
+    // A browser without OffscreenCanvas can still display frame copies.
+  }
+  return canvas.getContext("2d", { alpha: false, willReadFrequently: !readable });
+}
+
 // On Linux, importing a canvas across GPUs can lose the device or present
 // black. Test the actual backing size on a disposable device before handing
-// the real canvas to the worker. Green has the same offset in RGBA and BGRA.
+// the real canvas to the worker.
 async function canPresent(adapter, { width, height }) {
   let device, image;
   try {
@@ -18,12 +42,7 @@ async function canPresent(adapter, { width, height }) {
       { texture: context.getCurrentTexture() }, new Uint8Array([0, 255, 0, 255]), {}, [1, 1],
     );
     image = canvas.transferToImageBitmap();
-    const check = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
-    check.drawImage(image, 0, 0);
-    const [r, g, b] = check.getImageData(0, 0, 1, 1).data;
-    // A working canvas can read back as (0, 254, 0) in Helium. Allow one
-    // step per channel before falling back to full-frame CPU copies.
-    return r <= 1 && g >= 254 && b <= 1;
+    return showsGreen(image);
   } catch {
     return false;
   } finally {

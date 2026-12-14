@@ -2,7 +2,7 @@ import { startFileSystem } from './wasi/index.js';
 import { asset, request } from './wasi/resources.js';
 import { attachWindow, canvasSize } from './window/host.js';
 import { createAudio } from './audio/index.js';
-import { chooseDisplay } from './gpu/index.js';
+import { chooseDisplay, copyContext } from './gpu/index.js';
 
 const params = new URLSearchParams(location.search);
 const scale = Number(params.get('scale'));
@@ -80,7 +80,7 @@ async function start() {
     throw new Error('WebGPU is unavailable. Check that your browser supports WebGPU and hardware acceleration is enabled.');
   }
   const { copy, powerPreference } = display;
-  const context = copy ? canvas.getContext('2d', { alpha: false }) : null;
+  const context = copy ? copyContext(canvas) : null;
   if (copy && !context) throw new Error('Horizon could not open a canvas for frame copies.');
   const memory = new WebAssembly.Memory({ initial: 4096, maximum: 65536, shared: true });
   const ids = new Int32Array(new SharedArrayBuffer(4));

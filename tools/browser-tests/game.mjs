@@ -55,7 +55,7 @@ async function clickUntil(x, y, ready) {
 
 // A compositor can lose the canvas even while the game advances and plays audio.
 function hasPicture(minColors = 32) {
-  const ctx = new OffscreenCanvas(32, 18).getContext('2d');
+  const ctx = new OffscreenCanvas(32, 18).getContext('2d', { willReadFrequently: true });
   ctx.drawImage(document.querySelector('#game'), 0, 0, 32, 18);
   const pixels = ctx.getImageData(0, 0, 32, 18).data;
   return new Set(new Uint32Array(pixels.buffer)).size > minColors;
