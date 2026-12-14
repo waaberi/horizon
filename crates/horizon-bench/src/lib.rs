@@ -14,13 +14,15 @@ use serde::{Deserialize, Serialize};
 pub mod autotune;
 pub mod compare;
 mod hardware;
-
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
-pub use hardware::power_source;
+mod probes;
+
 pub use hardware::{Display, Gpu, Hardware};
 /// The process probes, from the platform (`horizon-system`).
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub use horizon_system::{cpu_seconds, load_average, rss_bytes};
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+pub use probes::power_source;
 
 pub const FORMAT: &str = "horizon-benchmark-report";
 pub const VERSION: u32 = 1;
