@@ -136,10 +136,10 @@ SpriteLoader.loadAndStitch	inline	crates/horizon-client-render/src/sprites.rs::S
 SpriteLoader.getStitchedSprites	skip:other		maps sprites to atlas rectangles; Horizon uses array layers
 Stitcher.registerSprite	inline	crates/horizon-client/src/item_render/glint_atlas.rs::stitch	mip-zero GUI item-atlas holders include filtering padding; GPU textures remain arrays
 Stitcher.stitch	port	crates/horizon-client/src/item_render/glint_atlas.rs::stitch	logical vanilla items-atlas rectangles for GUI glint; other atlases remain arrays
-Stitcher.gatherSprites	inline	crates/horizon-client/src/item_render/glint_atlas.rs::Region::gather	GUI glint atlas rectangles, including padding
+Stitcher.gatherSprites	inline	crates/horizon-client-render/src/atlas_stitch.rs::Layout::placements	yields packed holders in vanilla traversal order
 Stitcher.smallestFittingMinTexel	skip:other		atlas rectangle packing; Horizon uses one texture-array layer per sprite
-Stitcher.addToStorage	inline	crates/horizon-client/src/item_render/glint_atlas.rs::stitch	first fitting region, then expansion for the GUI glint atlas
-Stitcher.expand	inline	crates/horizon-client/src/item_render/glint_atlas.rs::stitch	power-of-two GUI item-atlas expansion
-Stitcher.Region.add	port	crates/horizon-client/src/item_render/glint_atlas.rs::Region::add	first-fit region splitting, no rotation
-Stitcher.Region.walk	inline	crates/horizon-client/src/item_render/glint_atlas.rs::Region::gather	gathers GUI glint atlas rectangles
+Stitcher.addToStorage	inline	crates/horizon-client-render/src/atlas_stitch.rs::stitch	first fitting region, then expansion for both atlases
+Stitcher.expand	inline	crates/horizon-client-render/src/atlas_stitch.rs::Layout::expand	power-of-two atlas expansion
+Stitcher.Region.add	port	crates/horizon-client-render/src/atlas_stitch.rs::Layout::place	splits the first fitting leaf selected by stitch, without rotation
+Stitcher.Region.walk	inline	crates/horizon-client-render/src/atlas_stitch.rs::Layout::placements	the flat list already stores leaves in visit order
 Stitcher.Region.toString	skip:debug

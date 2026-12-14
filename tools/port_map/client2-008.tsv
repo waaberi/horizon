@@ -4,7 +4,7 @@ EquipmentClientInfo.Layer.getTextureLocation	port	crates/horizon-client/src/game
 EquipmentClientInfo.TrimOverride.validate	skip:java		codec validator; TrimOverride::list keeps an override with neither texture nor palette (minor)
 EquipmentClientInfo.TrimPredicate.validate	skip:java		codec validator; TrimOverride::list keeps a predicate with neither material nor pattern (minor)
 EquipmentClientInfo.TrimPredicate.matches	port	crates/horizon-client-render/src/trims.rs::TrimOverride::matches	material and pattern id comparison
-ModelBakery.bakeModels	port	crates/horizon-client-render/src/models/catalog.rs::StateModels::from_facts_with_models	bakes block states; gap: minor: items and standalone models bake in separate fns (item_bake.rs::bake_item_model)
+ModelBakery.bakeModels	port	crates/horizon-client-render/src/models/catalog.rs::StateModels::bake	bakes block states; gap: minor: items and standalone models bake in separate fns (item_bake.rs::bake_item_model)
 ModelBakery.ModelBakerImpl.getModel	port	crates/horizon-assets/src/resolve.rs::ModelLibrary::resolve	an unknown id falls back to the missing model
 ModelDiscovery.createAndQueueWrapper	inline	crates/horizon-client-render/src/model_library.rs::ParsedModels::block_models	parent queue; no wrapper object is kept
 ModelDiscovery.addSpecialModel	inline	crates/horizon-assets/src/resolve.rs::ModelLibrary::with_shared_item_generator	gap: minor: only builtin/generated is registered; a non-root special model is not rejected
@@ -13,7 +13,7 @@ ModelDiscovery.discoverDependencies	inline	crates/horizon-client-render/src/mode
 ModelDiscovery.propagateValidity	port	crates/horizon-assets/src/resolve.rs::ModelLibrary::resolve	a chain that reaches a cycle is an error when resolved
 ModelDiscovery.ModelWrapper.updateSlot	skip:java		per-model result cache
 ModelDiscovery.ModelWrapper.getSimpleProperty	skip:java		per-model result cache
-ModelDiscovery.ModelWrapper.resolveParticleMaterial	port	crates/horizon-client-render/src/models/catalog.rs::StateModels::from_facts_with_models	block particle sprite; the item side is item_bake.rs::bake_item_model
+ModelDiscovery.ModelWrapper.resolveParticleMaterial	port	crates/horizon-client-render/src/models/catalog.rs::StateModels::bake	block particle sprite; the item side is item_bake.rs::bake_item_model
 ModelDiscovery.ModelWrapper.bakeDefaultState	skip:java		cache of the identity-rotation geometry
 ModelDiscovery.ModelWrapper.bakeTopGeometry	port	crates/horizon-assets/src/bake.rs::bake_block_model	bakes with the blockstate rotation; per-state cache skipped
 ModelGroupCollector.build	skip:java		groups states for shared baked geometry; Horizon has no model-group ids
@@ -22,8 +22,8 @@ ModelGroupCollector.GroupKey.getColoringValues	skip:java		group key of build
 ModelManager.reload	port	crates/horizon-client-render/src/assets.rs::RenderAssets::load	one synchronous load: models, block states, item infos, then bake and store
 ModelManager.loadBlockModels	port	crates/horizon-client-render/src/model_library.rs::ParsedModels::load	every models/**.json by id, parsed in parallel
 ModelManager.discoverModelDependencies	port	crates/horizon-client-render/src/model_library.rs::ParsedModels::block_models	referenced models and their parents
-ModelManager.loadModels	port	crates/horizon-client-render/src/models/catalog.rs::StateModels::from_facts_with_models	bakes block states and their models
-ModelManager.createBlockStateToModelDispatch	inline	crates/horizon-client-render/src/models/catalog.rs::StateModels::from_facts_with_models	missing model for a state without a baked model
+ModelManager.loadModels	port	crates/horizon-client-render/src/models/catalog.rs::StateModels::load_with_models	bakes block states and their models
+ModelManager.createBlockStateToModelDispatch	inline	crates/horizon-client-render/src/models/catalog.rs::StateModels::bake	missing model for a state without a baked model
 ModelManager.buildModelGroups	skip:java		wrapper of ModelGroupCollector.build; render sharing only
 ModelManager.apply	inline	crates/horizon-client-render/src/assets.rs::RenderAssets::load	the baked result is stored in the returned struct
 ModelManager.requiresRender	skip:java		render-skip optimisation for equal model groups; no visible effect
@@ -31,7 +31,7 @@ ResolvedModel.findTopTextureSlots	port	crates/horizon-assets/src/resolve.rs::Mod
 ResolvedModel.findTopAmbientOcclusion	port	crates/horizon-assets/src/resolve.rs::ModelLibrary::resolve	ambient occlusion from the first model that sets it, default true
 ResolvedModel.findTopGuiLight	port	crates/horizon-assets/src/resolve.rs::ModelLibrary::resolve	gui_light from the first model that sets it, default side
 ResolvedModel.findTopGeometry	port	crates/horizon-assets/src/resolve.rs::ModelLibrary::resolve	first element list up the parent chain
-ResolvedModel.resolveParticleMaterial	port	crates/horizon-client-render/src/models/catalog.rs::StateModels::from_facts_with_models	block particle slot; the item side is item_bake.rs::bake_item_model
+ResolvedModel.resolveParticleMaterial	port	crates/horizon-client-render/src/models/catalog.rs::StateModels::bake	block particle slot; the item side is item_bake.rs::bake_item_model
 ResolvedModel.findTopTransform	port	crates/horizon-assets/src/resolve.rs::ModelLibrary::resolve	display transform per context, inherited up the chain
 ResolvedModel.findTopTransforms	port	crates/horizon-assets/src/resolve.rs::ModelLibrary::resolve	display transforms for every context
 SimpleModelWrapper.bake	port	crates/horizon-assets/src/bake.rs::bake_block_model	gap: minor: no rejection of block models that use non-block sprites

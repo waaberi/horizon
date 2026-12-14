@@ -13,9 +13,9 @@ impl ScreenshotRequest {
     }
 }
 
-/// Average the mapped centre square directly into the world icon. Each cell
-/// takes the same integer bounds as the crop of the original frame. In a
-/// window smaller than the icon, repeat the nearest available source pixel.
+/// `NativeImage.resizeSubRectTo` for the world icon. Average the mapped centre
+/// square using the original crop's integer bounds. In a window smaller than
+/// the icon, repeat the nearest available source pixel.
 fn world_icon(data: &[u8], side: u32, [width, height]: [u32; 2]) -> Vec<[u8; 4]> {
     let stride = padded_row(side) as usize;
     let mut out = Vec::with_capacity((width * height) as usize);
