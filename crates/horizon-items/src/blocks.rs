@@ -5,6 +5,7 @@ mod snapshot;
 use crate::Result;
 use horizon_world::level::removal::BreakExperience;
 use horizon_world::{
+    gameplay_facts,
     level::{Behaviours, GameplayStateSource},
     registry::{BlockRegistry, BlockStateId},
 };
@@ -218,7 +219,10 @@ pub struct GameplayProjection {
 }
 
 impl GameplayProjection {
-    fn from_entry(entry: &decode::Entry<'_>, strings: &mut HashMap<String, Arc<str>>) -> Self {
+    fn from_entry(
+        entry: &gameplay_facts::Entry<'_>,
+        strings: &mut HashMap<String, Arc<str>>,
+    ) -> Self {
         fn intern(strings: &mut HashMap<String, Arc<str>>, value: &str) -> Arc<str> {
             if let Some(existing) = strings.get(value) {
                 return Arc::clone(existing);
@@ -420,41 +424,19 @@ impl BlockFacts {
         registry: &BlockRegistry,
         behaviours: &Value,
         parallel: bool,
-        callback: impl FnOnce(&[decode::Entry<'_>]) -> Result<T>,
+        callback: impl FnOnce(&[gameplay_facts::Entry<'_>]) -> Result<T>,
     ) -> Result<(Self, T)> {
-        let path = root.join("gameplay-facts.json");
-        let bytes = horizon_world::json_file::read_bytes(&path)?;
-        let validate =
-            || horizon_world::json_file::parse::<decode::Validate>(&path, &bytes).map(drop);
-        if !parallel {
-            validate()?;
-            return Self::decode_with_callback(&path, &bytes, registry, behaviours, callback);
-        }
-        // The validation pass (a third of the load) only reports errors: it
-        // reads the file beside the decode, and its error still wins.
-        std::thread::scope(|scope| {
-            let validated = scope.spawn(validate);
-            let decoded = Self::decode_with_callback(&path, &bytes, registry, behaviours, callback);
-            validated
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
-            decoded
+        gameplay_facts::with_states(root, parallel, |entries| {
+            Self::decode_with_callback(entries, registry, behaviours, callback)
         })
     }
 
     fn decode_with_callback<T>(
-        path: &Path,
-        bytes: &[u8],
+        entries: &[gameplay_facts::Entry<'_>],
         registry: &BlockRegistry,
         behaviours: &Value,
-        callback: impl FnOnce(&[decode::Entry<'_>]) -> Result<T>,
+        callback: impl FnOnce(&[gameplay_facts::Entry<'_>]) -> Result<T>,
     ) -> Result<(Self, T)> {
-        let raw: decode::Gameplay<'_> = horizon_world::json_file::parse(path, bytes)?;
-        let entries = raw
-            .states
-            .0
-            .as_ref()
-            .ok_or("missing gameplay state facts")?;
         if entries.len() != registry.len() {
             return Err("gameplay facts do not match the block registry".into());
         }
@@ -713,59 +695,6 @@ fn fluid_of(state: &horizon_world::chunk::BlockState) -> (Fluid, u8, bool) {
 
 fn is_waterlogged(state: &horizon_world::chunk::BlockState) -> bool {
     state.properties.get("waterlogged").map(String::as_str) == Some("true")
-}
-
-impl GameplayStateSource for decode::Entry<'_> {
-    fn flag(&self, name: &str) -> bool {
-        match name {
-            "replaceable" => self.replaceable,
-            "random_ticks" => self.random_ticks,
-            "solid_render" => self.solid_render,
-            "liquid" => self.liquid,
-            "block_entity" => self.block_entity,
-            "ignited_by_lava" => self.ignited_by_lava,
-            "can_occlude" => self.can_occlude,
-            "full_collision" => self.full_collision,
-            "skylight_down" => self.skylight_down,
-            "requires_tool" => self.requires_tool,
-            "shape_occlusion" => self.shape_occlusion,
-            _ => false,
-        }
-    }
-    fn unsigned(&self, name: &str) -> u64 {
-        match name {
-            "emission" => self.emission.as_u64().unwrap_or(0),
-            "dampening" => self.dampening.as_u64().unwrap_or(0),
-            _ => 0,
-        }
-    }
-    fn number(&self, name: &str) -> f64 {
-        match name {
-            "hardness" => self.hardness.as_f64().unwrap_or(0.0),
-            _ => 0.0,
-        }
-    }
-    fn text(&self, name: &str) -> &str {
-        match name {
-            "push" => self.push.as_deref().unwrap_or(""),
-            _ => "",
-        }
-    }
-    fn sound_number(&self, name: &str) -> f64 {
-        match name {
-            "volume" => self.sound.volume,
-            "pitch" => self.sound.pitch,
-            _ => 1.0,
-        }
-    }
-    fn sound_id(&self, name: &str) -> &str {
-        match name {
-            "place" => self.sound.place.id.as_deref().unwrap_or(""),
-            "break" => self.sound.r#break.id.as_deref().unwrap_or(""),
-            "fall" => self.sound.fall.id.as_deref().unwrap_or(""),
-            _ => "",
-        }
-    }
 }
 
 #[cfg(test)]

@@ -1412,7 +1412,7 @@ pub fn raw_brightness<L: LevelAccess + ?Sized>(level: &L, pos: BlockPos, sky_dar
 }
 
 /// Access only the gameplay fields needed by level behaviour tables.
-/// Both the JSON fallback and the client's typed decoder implement this.
+/// Accepted sources include the shared gameplay decoder and the client's compact projection.
 pub trait GameplayStateSource {
     fn flag(&self, name: &str) -> bool;
     fn unsigned(&self, name: &str) -> u64;

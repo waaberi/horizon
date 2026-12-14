@@ -703,11 +703,9 @@ fn build_with_behaviour_json(
     root: &Path,
     behaviour: &Value,
 ) -> io::Result<Behaviours> {
-    let gameplay = read_json(&root.join("gameplay-facts.json"))?;
-    let gameplay_states = gameplay["states"]
-        .as_array()
-        .ok_or_else(|| fail("missing gameplay states"))?;
-    build_with_gameplay(registry, root, behaviour, gameplay_states)
+    crate::gameplay_facts::with_states(root, false, |states| {
+        build_with_gameplay(registry, root, behaviour, states)
+    })
 }
 
 /// Both the loader and the snapshot key must see the same nested tag files.

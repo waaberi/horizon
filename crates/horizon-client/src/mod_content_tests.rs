@@ -1820,33 +1820,50 @@ fn shared_behaviour_document_matches_independent_loaders() {
         assert_eq!(a.sounds.volume, b.sounds.volume);
         assert_eq!(a.sounds.pitch, b.sounds.pitch);
     }
-    let a = horizon_world::level::Behaviours::load(assets.registry, &root).unwrap();
+    let loaded = horizon_world::level::Behaviours::load(assets.registry, &root).unwrap();
+    // Both loaders use typed states. Also compare against the original
+    // unprojected JSON, including the fields that are easy to silently default.
+    let from_json = {
+        let gameplay: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("gameplay-facts.json")).unwrap())
+                .unwrap();
+        horizon_world::level::Behaviours::load_with_gameplay(
+            assets.registry,
+            &root,
+            &doc,
+            gameplay["states"].as_array().unwrap(),
+        )
+        .unwrap()
+    };
     for id in 0..assets.registry.len() {
         let state = horizon_world::registry::BlockStateId(id as u32);
-        let (a_state, b_state) = (a.facts(state), b.facts(state));
+        let b_state = b.facts(state);
         let deferred_state = deferred.facts(state);
         assert_eq!(b_state.flags, deferred_state.flags);
         assert_eq!(b_state.emission, deferred_state.emission);
         assert_eq!(b_state.dampening, deferred_state.dampening);
         assert_eq!(b_state.hardness, deferred_state.hardness);
         assert_eq!(b_state.push, deferred_state.push);
-        assert_eq!(a_state.flags, b_state.flags);
-        assert_eq!(a_state.sturdy, b_state.sturdy);
-        assert_eq!(a_state.weak, b_state.weak);
-        assert_eq!(a_state.strong, b_state.strong);
-        assert_eq!(a_state.fluid, b_state.fluid);
-        assert_eq!(a_state.emission, b_state.emission);
-        assert_eq!(a_state.dampening, b_state.dampening);
-        assert_eq!(a_state.hardness, b_state.hardness);
-        assert_eq!(a_state.push, b_state.push);
-        assert_eq!(a_state.instrument, b_state.instrument);
-        assert_eq!(a_state.shape, b_state.shape);
-        let (a_sound, b_sound) = (&a.data(state).sounds, &b.data(state).sounds);
-        assert_eq!(a_sound.volume, b_sound.volume);
-        assert_eq!(a_sound.pitch, b_sound.pitch);
-        assert_eq!(a_sound.place, b_sound.place);
-        assert_eq!(a_sound.break_, b_sound.break_);
-        assert_eq!(a_sound.fall, b_sound.fall);
+        for a in [&loaded, &from_json] {
+            let a_state = a.facts(state);
+            assert_eq!(a_state.flags, b_state.flags);
+            assert_eq!(a_state.sturdy, b_state.sturdy);
+            assert_eq!(a_state.weak, b_state.weak);
+            assert_eq!(a_state.strong, b_state.strong);
+            assert_eq!(a_state.fluid, b_state.fluid);
+            assert_eq!(a_state.emission, b_state.emission);
+            assert_eq!(a_state.dampening, b_state.dampening);
+            assert_eq!(a_state.hardness, b_state.hardness);
+            assert_eq!(a_state.push, b_state.push);
+            assert_eq!(a_state.instrument, b_state.instrument);
+            assert_eq!(a_state.shape, b_state.shape);
+            let (a_sound, b_sound) = (&a.data(state).sounds, &b.data(state).sounds);
+            assert_eq!(a_sound.volume, b_sound.volume);
+            assert_eq!(a_sound.pitch, b_sound.pitch);
+            assert_eq!(a_sound.place, b_sound.place);
+            assert_eq!(a_sound.break_, b_sound.break_);
+            assert_eq!(a_sound.fall, b_sound.fall);
+        }
     }
 }
 
