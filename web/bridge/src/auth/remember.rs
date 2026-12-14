@@ -92,41 +92,42 @@ impl Store {
 
     pub async fn save(&self, id: &str, saved: Saved) -> Result<()> {
         let path = self.path(id);
-        let id = id.to_owned();
-        let origin = self.origin.clone();
-        tokio::task::spawn_blocking(move || {
-            match saved {
-                #[cfg(target_os = "linux")]
-                Saved::Launcher(home) => {
-                    // The launcher owns the encrypted credential store. Keep only
-                    // a successfully verified profile. Failed attempts self-delete.
-                    fs::rename(home.path(), path).map_err(|_| "storage")?;
-                    let _ = home.keep();
-                }
-                Saved::Microsoft(token) => {
-                    let mut iv = [0; 12];
-                    getrandom::fill(&mut iv).map_err(|_| "storage")?;
-                    let mut data = token.into_bytes();
-                    Self::key(&id)?
-                        .seal_in_place_append_tag(
-                            Nonce::assume_unique_for_key(iv),
-                            Aad::from(origin.as_bytes()),
-                            &mut data,
-                        )
-                        .map_err(|_| "storage")?;
-                    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())
-                        .map_err(|_| "storage")?;
-                    file.write_all(&iv)
-                        .and_then(|_| file.write_all(&data))
-                        .and_then(|_| file.as_file().sync_all())
-                        .map_err(|_| "storage")?;
-                    file.persist(path).map_err(|_| "storage")?;
-                }
+        let token = match saved {
+            #[cfg(target_os = "linux")]
+            Saved::Launcher(home) => {
+                // The launcher already prepared a complete, isolated profile.
+                fs::rename(home.path(), path).map_err(|_| "storage")?;
+                let _ = home.keep();
+                return Ok(());
             }
-            Ok(())
+            Saved::Microsoft(token) => token,
+        };
+        let key = Self::key(id)?;
+        let root = self.root.clone();
+        let origin = self.origin.clone();
+        // A blocking job outlives a cancelled request. Let it prepare a
+        // temporary file, but publish only while we still own the session.
+        let file = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut iv = [0; 12];
+            getrandom::fill(&mut iv).map_err(|_| "storage")?;
+            let mut data = token.into_bytes();
+            key.seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(iv),
+                Aad::from(origin.as_bytes()),
+                &mut data,
+            )
+            .map_err(|_| "storage")?;
+            let mut file = tempfile::NamedTempFile::new_in(root).map_err(|_| "storage")?;
+            file.write_all(&iv)
+                .and_then(|_| file.write_all(&data))
+                .and_then(|_| file.as_file().sync_all())
+                .map_err(|_| "storage")?;
+            Ok(file)
         })
         .await
-        .map_err(|_| "storage")?
+        .map_err(|_| "storage")??;
+        file.persist(path).map_err(|_| "storage")?;
+        Ok(())
     }
 
     pub async fn forget(&self, id: &str) -> Result<()> {
@@ -210,4 +211,39 @@ impl Store {
         account.remember = None;
         Ok(account)
     }
+}
+
+#[test]
+fn cancelled_renewal_cannot_restore_a_signed_out_session() {
+    use tokio::runtime::Builder;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("sessions"), "https://play.example").unwrap();
+    let id = super::random();
+    let other = Builder::new_current_thread().build().unwrap();
+    other
+        .block_on(store.save(&id, Saved::Microsoft("original".into())))
+        .unwrap();
+
+    // Hold the renewal's filesystem worker until another request signs out.
+    let slow = Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let (release, blocked) = std::sync::mpsc::channel();
+    slow.spawn_blocking(move || {
+        let _ = blocked.recv();
+    });
+    slow.block_on(async {
+        let _guard = store.lock(&id).await;
+        let mut save = Box::pin(store.save(&id, Saved::Microsoft("rotated".into())));
+        assert!(futures_util::poll!(save.as_mut()).is_pending());
+    });
+    other.block_on(async {
+        let _guard = store.lock(&id).await;
+        store.forget(&id).await.unwrap();
+    });
+    release.send(()).unwrap();
+    drop(slow);
+    assert!(store.root.read_dir().unwrap().next().is_none());
 }
