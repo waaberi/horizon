@@ -1,0 +1,384 @@
+//! Bind the handshake and login to the selected destination and signed-in
+//! identity. Pass the remaining traffic through in Horizon's wire format,
+//! including compression.
+use super::{Shared, auth::Account};
+use axum::{
+    body::Bytes,
+    extract::{
+        Query, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use horizon_protocol::{
+    adapter::ServerVersion,
+    buf::Reader,
+    crypto::{self, Cfb8},
+    frame,
+    ids::login::clientbound,
+    packets::{handshake, login},
+    rsa::RsaPublicKey,
+};
+use serde::Deserialize;
+use std::{
+    cell::RefCell,
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+mod servers;
+pub use servers::Servers;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::{Semaphore, watch},
+    time::timeout,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type Address = (String, u16);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const BUFFER_SIZE: usize = 16 << 10;
+// ConnWriter sends one encoded Minecraft frame, including its VarInt21
+// length, per WebSocket message. The uncompressed packet can be larger.
+const MAX_CLIENT_MESSAGE: usize = frame::MAX_FRAME + 3;
+const RESERVED: usize = 2;
+const PER_PLAYER: usize = 8;
+
+pub fn extra_sockets(players: usize) -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(players.clamp(PER_PLAYER - RESERVED, 128)))
+}
+
+// Charge the shared pool for the number of sockets above the two reserved
+// per player. A ping can end before a game opened later on a borrowed slot.
+// In that case the ping's departure immediately returns the borrowed slot.
+struct Slot {
+    logout: watch::Receiver<Mutex<usize>>,
+    pool: Arc<Semaphore>,
+}
+
+impl Slot {
+    fn take(sockets: &watch::Sender<Mutex<usize>>, pool: &Arc<Semaphore>) -> Option<Self> {
+        let count = sockets.borrow();
+        let mut active = count.lock().unwrap();
+        if *active >= PER_PLAYER {
+            return None;
+        }
+        if *active >= RESERVED {
+            pool.try_acquire().ok()?.forget();
+        }
+        *active += 1;
+        Some(Self {
+            logout: sockets.subscribe(),
+            pool: pool.clone(),
+        })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let count = self.logout.borrow();
+        let mut active = count.lock().unwrap();
+        if *active > RESERVED {
+            self.pool.add_permits(1);
+        }
+        *active -= 1;
+    }
+}
+
+#[test]
+fn ending_an_early_ping_returns_capacity_while_the_game_stays_connected() {
+    let pool = Arc::new(Semaphore::new(1));
+    let first = watch::channel(Mutex::new(0)).0;
+    let other = watch::channel(Mutex::new(0)).0;
+    let ping = Slot::take(&first, &pool).unwrap();
+    let _version = Slot::take(&first, &pool).unwrap();
+    let _game = Slot::take(&first, &pool).unwrap();
+    let _other_game = Slot::take(&other, &pool).unwrap();
+    let _other_version = Slot::take(&other, &pool).unwrap();
+    assert!(Slot::take(&other, &pool).is_none());
+    drop(ping);
+    let _other_ping = Slot::take(&other, &pool).unwrap();
+    assert!(Slot::take(&first, &pool).is_none());
+}
+
+#[derive(Deserialize)]
+pub struct Target {
+    host: String,
+    port: u16,
+}
+
+pub async fn socket(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Query(target): Query<Target>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let reservation = app
+        .with_session(&headers, |session| {
+            let slot = Slot::take(&session.sockets, &app.extra_sockets).ok_or("busy")?;
+            Ok((session.player.clone(), slot))
+        })
+        .await;
+    let (account, mut slot) = match reservation {
+        Ok(socket) => socket,
+        Err("busy") => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
+    };
+    let address = (target.host, target.port);
+    let (tcp, resolved) = tokio::select! {
+        _ = slot.logout.changed() => return StatusCode::UNAUTHORIZED.into_response(),
+        result = timeout(Duration::from_secs(8), app.servers.dial(&address)) => match result {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(status)) => return status.into_response(),
+            Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
+        }
+    };
+    upgrade
+        // Client writes are usually movement packets, while chunk data
+        // travels in the other direction. Grow only for larger messages.
+        .read_buffer_size(1024)
+        .write_buffer_size(0)
+        .max_write_buffer_size(64 << 10)
+        .max_frame_size(MAX_CLIENT_MESSAGE)
+        .max_message_size(MAX_CLIENT_MESSAGE)
+        .on_upgrade(move |mut ws| async move {
+            tokio::select! {
+                _ = slot.logout.changed() => (),
+                _ = run(&mut ws, tcp, address, resolved, &account, &app.http) => (),
+            }
+            let _ = timeout(Duration::from_secs(1), ws.send(Message::Close(None))).await;
+        })
+}
+
+async fn packet(ws: &mut WebSocket, limit: usize) -> Result<Bytes> {
+    // ConnWriter sends the entire frame in one write before entering play.
+    let Some(Ok(Message::Binary(bytes))) = ws.recv().await else {
+        return Err("missing packet".into());
+    };
+    let (offset, length) = frame::header(&bytes)?.ok_or("incomplete header")?;
+    if bytes.len() != offset + length || length > limit {
+        return Err("invalid login frame".into());
+    }
+    Ok(bytes.slice(offset..))
+}
+
+fn decode(body: &[u8]) -> Result<(i32, &[u8])> {
+    let mut reader = Reader::new(body);
+    Ok((reader.varint()?, &body[reader.position()..]))
+}
+
+async fn server_packet(tcp: &mut TcpStream) -> Result<Vec<u8>> {
+    let mut prefix = [0; 3];
+    for i in 0..3 {
+        prefix[i] = tcp.read_u8().await?;
+        if let Some((_, size)) = frame::header(&prefix[..=i])? {
+            let mut body = vec![0; size];
+            tcp.read_exact(&mut body).await?;
+            return Ok(body);
+        }
+    }
+    Err("invalid frame".into())
+}
+
+async fn negotiate(
+    ws: &mut WebSocket,
+    tcp: &mut TcpStream,
+    address: Address,
+    resolved: Address,
+    account: &Account,
+    http: &super::auth::Services,
+) -> Result<Option<Cfb8>> {
+    let body = packet(ws, 1024).await?;
+    let (id, payload) = decode(&body)?;
+    let mut hello = handshake::decode_intention(id, payload, 255)?;
+    if (hello.host.as_str(), hello.port) != (address.0.as_str(), address.1) {
+        return Err("wrong destination".into());
+    }
+    match hello.intent {
+        handshake::STATUS => {
+            tcp.write_all(&frame::prefixed(&body)).await?;
+            return Ok(None);
+        }
+        handshake::LOGIN | handshake::TRANSFER => {}
+        _ => return Err("invalid intention".into()),
+    }
+    let login = packet(ws, 1024).await?;
+    let (id, payload) = decode(&login)?;
+    let login::Serverbound::Hello(player) = login::Serverbound::decode(id, payload)? else {
+        return Err("expected login".into());
+    };
+    if player.name != account.name {
+        return Err("wrong player".into());
+    }
+    let legacy = hello.protocol <= ServerVersion::V1_20_3.protocol();
+    (hello.host, hello.port) = resolved;
+    tcp.write_all(&frame::prefixed(
+        &handshake::Serverbound::Intention(hello).encode(),
+    ))
+    .await?;
+    tcp.write_all(&frame::prefixed(
+        &login::Serverbound::Hello(login::ServerHello {
+            uuid: account.uuid,
+            name: account.name.clone(),
+        })
+        .encode(),
+    ))
+    .await?;
+
+    let Some(challenge) = encryption_request(ws, tcp, legacy).await? else {
+        return Ok(None);
+    };
+    // Derive the session hash here, from this TCP peer's challenge. The
+    // browser can never supply a hash for a different connection.
+    let public = RsaPublicKey::from_der(&challenge.public_key)?;
+    let secret = crypto::generate_secret()?;
+    let hash = crypto::server_hash(&challenge.server_id, &secret, &challenge.public_key);
+    if let Err(reason) = account.join(http, &hash).await {
+        let disconnect = login::Clientbound::Disconnect(login::Disconnect {
+            reason_json: serde_json::json!({"translate": reason}).to_string(),
+        });
+        ws.send(Message::Binary(
+            frame::prefixed(&disconnect.encode()).into(),
+        ))
+        .await?;
+        return Err("session authorization denied".into());
+    }
+    let key = login::Serverbound::Key(login::Key {
+        key: public.encrypt(&secret)?,
+        challenge: public.encrypt(&challenge.challenge)?,
+    });
+    tcp.write_all(&frame::prefixed(&key.encode())).await?;
+    Ok(Some(Cfb8::new(&secret, &secret)))
+}
+
+/// Login plugins may ask a question before the encryption request. Pass
+/// those exchanges through to the game. Once compression or configuration
+/// starts the bridge no longer needs to read individual packets.
+async fn encryption_request(
+    ws: &mut WebSocket,
+    tcp: &mut TcpStream,
+    legacy: bool,
+) -> Result<Option<login::Hello>> {
+    loop {
+        let mut reply = server_packet(tcp).await?;
+        let (id, _) = decode(&reply)?;
+        if id == clientbound::HELLO {
+            if legacy {
+                // Before 1.20.5 every encryption challenge required a join.
+                reply.push(1);
+            }
+            let (_, payload) = decode(&reply)?;
+            let login::Clientbound::Hello(challenge) = login::Clientbound::decode(id, payload)?
+            else {
+                return Err("invalid encryption request".into());
+            };
+            if challenge.should_authenticate {
+                return Ok(Some(challenge));
+            }
+        }
+        for part in frame::prefixed(&reply).chunks(BUFFER_SIZE) {
+            ws.send(Message::Binary(Bytes::copy_from_slice(part)))
+                .await?;
+        }
+        if !matches!(id, clientbound::CUSTOM_QUERY | clientbound::COOKIE_REQUEST) {
+            return Ok(None);
+        }
+        let answer = packet(ws, frame::MAX_FRAME).await?;
+        let (answer_id, payload) = decode(&answer)?;
+        if !matches!(
+            (id, login::Serverbound::decode(answer_id, payload)?),
+            (
+                clientbound::CUSTOM_QUERY,
+                login::Serverbound::CustomQueryAnswer(_)
+            ) | (
+                clientbound::COOKIE_REQUEST,
+                login::Serverbound::CookieResponse(_)
+            )
+        ) {
+            return Err("unexpected login response".into());
+        }
+        tcp.write_all(&frame::prefixed(&answer)).await?;
+    }
+}
+
+// A socket spends most of its life waiting. Keep scratch space per runtime
+// worker, never across an await. Only queued data belongs to the connection.
+thread_local! {
+    static BUFFER: RefCell<[u8; BUFFER_SIZE]> = const { RefCell::new([0; BUFFER_SIZE]) };
+}
+
+fn receive(tcp: &TcpStream, decrypt: &mut Option<Cfb8>) -> io::Result<Bytes> {
+    BUFFER.with_borrow_mut(|buffer| {
+        let n = tcp.try_read(buffer)?;
+        if let Some(cipher) = decrypt {
+            cipher.decrypt(&mut buffer[..n]);
+        }
+        Ok(Bytes::copy_from_slice(&buffer[..n]))
+    })
+}
+
+async fn send(tcp: &mut TcpStream, encrypt: &mut Option<Cfb8>, data: Bytes) -> io::Result<()> {
+    let Some(cipher) = encrypt else {
+        return tcp.write_all(&data).await;
+    };
+    for chunk in data.chunks(BUFFER_SIZE) {
+        let pending = BUFFER.with_borrow_mut(|buffer| -> io::Result<Bytes> {
+            let bytes = &mut buffer[..chunk.len()];
+            bytes.copy_from_slice(chunk);
+            cipher.encrypt(bytes);
+            let written = match tcp.try_write(bytes) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => 0,
+                Err(e) => return Err(e),
+            };
+            // A short write must retain the already encrypted suffix. The
+            // cipher state has advanced and can never process it a second time.
+            Ok(Bytes::copy_from_slice(&bytes[written..]))
+        })?;
+        if !pending.is_empty() {
+            tcp.write_all(&pending).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn run(
+    ws: &mut WebSocket,
+    mut tcp: TcpStream,
+    address: Address,
+    resolved: Address,
+    account: &Account,
+    http: &super::auth::Services,
+) -> Result<()> {
+    let mut encrypt = timeout(
+        Duration::from_secs(25),
+        negotiate(ws, &mut tcp, address, resolved, account, http),
+    )
+    .await??;
+    let mut decrypt = encrypt.clone();
+    loop {
+        tokio::select! {
+            message = ws.recv() => match message {
+                Some(Ok(Message::Binary(data))) => {
+                    timeout(WRITE_TIMEOUT, send(&mut tcp, &mut encrypt, data)).await??;
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => break,
+            },
+            ready = tcp.readable() => {
+                ready?;
+                let bytes = match receive(&tcp, &mut decrypt) {
+                    Ok(bytes) if bytes.is_empty() => break,
+                    Ok(bytes) => bytes,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                timeout(WRITE_TIMEOUT, ws.send(Message::Binary(bytes))).await??;
+            }
+            _ = tokio::time::sleep(Duration::from_secs(60)) => break,
+        }
+    }
+    Ok(())
+}
