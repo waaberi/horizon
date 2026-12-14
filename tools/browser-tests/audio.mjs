@@ -21,7 +21,7 @@ try {
         try {
           const memory = new WebAssembly.Memory({initial:64, maximum:65536, shared:true});
           const stdout = line => postMessage({rate:Number(line)});
-          const wasi = createWasi({memory, port:new MessageChannel().port1, stdout});
+          const wasi = createWasi({memory, stdout});
           const imports = {env:{memory}, ...wasi, ...audioImports({memory, shared})};
           const instance = await WebAssembly.instantiate(module, imports);
           instance.exports._start();

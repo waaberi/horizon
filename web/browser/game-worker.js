@@ -7,10 +7,10 @@ import { createGpu } from './gpu/index.js';
 
 const prepared = Promise.withResolvers();
 
-async function run({ module, memory, ids, port, pack, index, canvas, powerPreference, args, env, shared, tid, arg }) {
+async function run({ module, memory, ids, connection, pack, index, canvas, powerPreference, args, env, shared, tid, arg }) {
   Error.stackTraceLimit = 48;
   const wasi = createWasi({
-    memory, port, pack, index, args, env,
+    memory, connection, pack, index, args, env,
     spawn(arg) {
       const tid = Atomics.add(ids, 0, 1) + 2;
       postMessage({ spawn: { tid, arg } });
@@ -77,6 +77,6 @@ addEventListener('message', async ({ data }) => {
     if (error instanceof WasiExit) postMessage({ exit: error.code });
     else postMessage({ error: describeError(error) });
   } finally {
-    data.port.close();
+    data.connection.port.close();
   }
 });

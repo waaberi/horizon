@@ -72,8 +72,11 @@ export async function startFileSystem({
     connect() {
       signal.throwIfAborted();
       const { port1, port2 } = new MessageChannel();
-      worker.postMessage({ op: 'connect', port: port1 }, [port1]);
-      return port2;
+      // Give both workers the shared reply with their endpoint. Sending it
+      // through a newly transferred port can raise messageerror in Firefox.
+      const reply = new Int32Array(new SharedArrayBuffer(8));
+      worker.postMessage({ op: 'connect', port: port1, reply }, [port1]);
+      return { port: port2, reply };
     },
     flush: () => request('flush'),
     async close() {
@@ -105,14 +108,13 @@ export class WasiExit extends Error {
 // Preview 1 layouts use 32-bit pointers and little-endian fields. WebAssembly
 // passes i32 as signed, even if a pointer is in the upper half of 4 GiB.
 export function createWasi({
-  memory, port, pack, index, args = ['horizon-client'], env = {}, spawn,
+  memory, connection, pack, index, args = ['horizon-client'], env = {}, spawn,
   stdout = console.log, stderr = console.error,
 }) {
-  const reply = new Int32Array(new SharedArrayBuffer(8));
-  port.postMessage(reply);
   // One synchronous call in flight per thread. The file worker can read and
   // write the guest buffers directly while the caller sleeps.
   function call(op, ...params) {
+    const { port, reply } = connection;
     Atomics.store(reply, 0, -1);
     port.postMessage([op, ...params]);
     // The previous store can be observed before its notify. Such a late
@@ -183,7 +185,7 @@ export function createWasi({
       const absolute = view.getUint16(src + 40, true) & 1;
       const remaining = absolute ? ns - now(clock) : ns;
       // A late filesystem notification on index 0 must not wake a timer.
-      if (remaining > 0n) Atomics.wait(reply, 1, 0, Number(remaining) / 1e6);
+      if (remaining > 0n) Atomics.wait(connection.reply, 1, 0, Number(remaining) / 1e6);
       view.setBigUint64(out, view.getBigUint64(src, true), true);
       view.setBigUint64(out + 8, 0n, true);
       view.setUint32(written >>> 0, 1, true);

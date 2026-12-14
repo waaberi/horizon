@@ -154,13 +154,13 @@ async function start() {
     // Only the worker is reused. Each thread gets a fresh WASI connection
     // and WebAssembly instance, including its own stack and globals.
     const worker = idle.pop() ?? createWorker(surface ? 'Horizon' : `Horizon worker ${tid}`);
-    const port = fs.connect();
+    const connection = fs.connect();
     // Only the initial thread builds the index in shared WASM memory.
     const index = surface ? fs.index : undefined;
-    const transfers = [port];
+    const transfers = [connection.port];
     if (index) transfers.push(index.buffer);
     if (surface && !copy) transfers.push(surface);
-    worker.postMessage({ module, memory, ids, port, pack: fs.pack, index, canvas: surface,
+    worker.postMessage({ module, memory, ids, connection, pack: fs.pack, index, canvas: surface,
       powerPreference, args, env, shared: audio.shared, tid, arg }, transfers);
     return worker;
   }

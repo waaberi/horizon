@@ -134,13 +134,8 @@ function commit() {
   });
 }
 
-function connect(port) {
-  let reply;
+function connect({ port, reply }) {
   port.onmessage = async ({ data }) => {
-    if (!reply) {
-      reply = data;
-      return;
-    }
     const [op, ...args] = data;
     let result;
     try {
@@ -161,7 +156,7 @@ function connect(port) {
 self.onmessage = async ({ data }) => {
   const { op, id } = data;
   try {
-    if (op === 'connect') return connect(data.port);
+    if (op === 'connect') return connect(data);
     if (op === 'mount') {
       if (data.multiplayer) sockets = (await import('./network.js')).network(data.memory);
       await open(data.database);

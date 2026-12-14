@@ -31,13 +31,13 @@ try {
     ['/guest.wasm', ['application/wasm', readFileSync(guest)]],
     ['/guest.js', ['text/javascript', `
       import { createWasi, WasiExit } from '/wasi/index.js';
-      self.onmessage = async ({ data: { memory, port, pack, module, args, env, thread } }) => {
+      self.onmessage = async ({ data: { memory, connection, pack, module, args, env, thread } }) => {
         try {
           const spawn = arg => {
             postMessage({ spawn: arg });
             return 2;
           };
-          const imports = createWasi({ memory, port, pack, args, env, spawn });
+          const imports = createWasi({ memory, connection, pack, args, env, spawn });
           if (args[1] === 'rename') {
             // Change only the timestamp before the region's tail has been read.
             // The retry must preserve the pages that rename and resume will use.
@@ -124,7 +124,7 @@ try {
           const start = thread => {
             const worker = new Worker('/guest.js', { type: 'module' });
             workers.push(worker);
-            const port = fs.connect();
+            const connection = fs.connect();
             const env = large ? { TEST_HIGH_POINTERS: '1' } : {};
             worker.onerror = event => reject(Error(event.message));
             worker.onmessage = ({ data }) => {
@@ -135,7 +135,7 @@ try {
                 resolve();
               }
             };
-            worker.postMessage({ module, memory, port, pack: fs.pack, args: ['fixture', mode], env, thread }, [port]);
+            worker.postMessage({ module, memory, connection, pack: fs.pack, args: ['fixture', mode], env, thread }, [connection.port]);
           };
           start();
         });

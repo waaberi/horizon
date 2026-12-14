@@ -31,7 +31,7 @@ const files = new Map([
         addEventListener('message', ({data}) => { if (data.delayed) delayed = true; });
         requestAnimationFrame(function tick() { ++paint; requestAnimationFrame(tick); });
         const stdout = line => postMessage({line, paint});
-        const wasi = createWasi({memory, port:new MessageChannel().port1, stdout, stderr:stdout});
+        const wasi = createWasi({memory, stdout, stderr:stdout});
         const imports = {env:{memory}, horizon_window:windowImports({
           memory, canvas, repaintOverdue: () => delayed,
         }), ...wasi};

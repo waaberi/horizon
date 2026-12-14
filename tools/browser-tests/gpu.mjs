@@ -28,14 +28,14 @@ const files = new Map([
   ['/test.js', ['text/javascript', `
     import { createGpu } from '/gpu/index.js';
     import { createWasi, WasiExit } from '/wasi/index.js';
-    self.onmessage = async ({ data: { canvas, memory, port, powerPreference } }) => {
+    self.onmessage = async ({ data: { canvas, memory, connection, powerPreference } }) => {
       try {
         const gpu = await createGpu({ canvas, memory, powerPreference });
         // Exercise presentation between repaints. The full-game test
         // covers the default, repaint-paced path.
         const present = gpu.horizon_gpu.present;
         gpu.horizon_gpu.present = () => present(false);
-        const wasi = createWasi({ memory, port });
+        const wasi = createWasi({ memory, connection });
         const { instance } = await WebAssembly.instantiateStreaming(fetch('/test.wasm'), {
           env: { memory }, ...wasi, ...gpu,
         });
@@ -83,8 +83,8 @@ await withBrowser(files, async page => {
       await new Promise((resolve, reject) => {
         worker.onmessage = ({ data }) => data.error ? reject(Error(data.error)) : resolve();
         worker.onerror = event => reject(Error(event.message));
-        const port = fs.connect();
-        worker.postMessage({ canvas: offscreen, port, memory, powerPreference: display.powerPreference }, [offscreen, port]);
+        const connection = fs.connect();
+        worker.postMessage({ canvas: offscreen, connection, memory, powerPreference: display.powerPreference }, [offscreen, connection.port]);
         setTimeout(() => reject(Error('WebGPU test timed out')), 30000);
       });
 
