@@ -364,9 +364,14 @@ shared WebAssembly memory. Opening the HTML from disk will not work.
 
 ## Browser support
 
-Use a current desktop Chrome or Chromium-based browser with WebGPU,
-WebAssembly JavaScript Promise Integration (JSPI), shared memory and Web Audio.
-If graphics startup fails, check hardware acceleration and `chrome://gpu`.
+Horizon needs WebGPU in a dedicated worker, WebAssembly JavaScript Promise
+Integration (JSPI), shared memory and a cross-origin isolated page. JSPI lets
+the game wait for browser work such as a GPU upload without blocking the worker
+that completes it. Saving worlds requires IndexedDB and Web Locks. The game
+can run without sound if Web Audio is unavailable.
+
+If JSPI is unavailable, update the browser or operating system. For graphics
+startup failures, check hardware acceleration and, on Chromium, `chrome://gpu`.
 On Linux, some browser builds expose no WebGPU adapter until Vulkan is
 enabled. A separate Chromium profile lets you test it without changing the
 settings of your regular browser.
@@ -380,6 +385,7 @@ chromium-browser --enable-features=Vulkan --user-data-dir="$PWD/.local/browser-p
 Horizon prefers direct WebGPU presentation on the high-performance adapter.
 On Linux it tests a canvas before loading the game. If neither GPU preference
 produces the expected pixel, Horizon copies finished frames into a 2D canvas.
+Browsers that cannot transfer a canvas to the rendering worker also use this path.
 This works around device resets and black output on some multi-GPU systems.
 Look for `Horizon WebGPU` in the browser console to check the rendering GPU
 and whether the game chose `direct` or `copy`. A dedicated GPU can still need

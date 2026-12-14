@@ -35,6 +35,9 @@ async function readFile({ path, bytes, size }) {
 
 async function open(database) {
   if (!database) return;
+  if (!navigator.locks || !globalThis.indexedDB) {
+    throw new Error('Horizon needs Web Locks and IndexedDB to save worlds safely.');
+  }
   // WASI doesn't offer native file locks. Hold the whole browser profile
   // exclusively until the game closes, including across same-origin tabs.
   await new Promise((resolve, reject) => {

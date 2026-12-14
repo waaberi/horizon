@@ -66,14 +66,18 @@ async function launchArgs({ width, height }) {
 }
 
 async function start() {
-  if (!crossOriginIsolated) throw new Error('This page requires cross-origin isolation. Use tools/browser.py to serve it.');
-  if (!WebAssembly.Suspending || !WebAssembly.promising) throw new Error('This browser needs WebAssembly JSPI. Try a current Chromium build.');
+  if (!globalThis.crossOriginIsolated) throw new Error('This page requires cross-origin isolation. Use tools/browser.py to serve it.');
+  if (!globalThis.SharedArrayBuffer) throw new Error('Horizon needs shared memory (SharedArrayBuffer) for game workers.');
+  if (!WebAssembly.Suspending || !WebAssembly.promising) {
+    throw new Error('Horizon needs WebAssembly JSPI. Update your browser or operating system.');
+  }
   const size = canvasSize(canvas, renderScale);
   const args = await launchArgs(size);
   if (!args) return;
-  const display = await chooseDisplay(params.get('display'), size);
+  const mode = canvas.transferControlToOffscreen ? params.get('display') : 'copy';
+  const display = await chooseDisplay(mode, size);
   if (!display) {
-    throw new Error('WebGPU is unavailable. Check hardware acceleration and Vulkan in chrome://gpu, then restart the browser.');
+    throw new Error('WebGPU is unavailable. Check that your browser supports WebGPU and hardware acceleration is enabled.');
   }
   const { copy, powerPreference } = display;
   const memory = new WebAssembly.Memory({ initial: 4096, maximum: 65536, shared: true });
