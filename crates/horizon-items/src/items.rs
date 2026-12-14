@@ -501,11 +501,13 @@ impl std::hash::Hash for ItemStack {
 /// `order`'s items in the registry's order (`command-registries.json`'s
 /// `items`, exported from the game); `order` itself when that is missing.
 fn registry_order(root: &Path, order: &[Arc<str>]) -> Vec<Arc<str>> {
-    let listed: Vec<String> =
-        horizon_world::json_file::read::<Value>(&root.join("command-registries.json"))
-            .ok()
-            .and_then(|mut v| serde_json::from_value(v.get_mut("items")?.take()).ok())
-            .unwrap_or_default();
+    #[derive(serde::Deserialize)]
+    struct Export {
+        items: Vec<String>,
+    }
+    let listed = horizon_world::json_file::read::<Export>(&root.join("command-registries.json"))
+        .map(|export| export.items)
+        .unwrap_or_default();
     if listed.is_empty() {
         return order.to_vec();
     }

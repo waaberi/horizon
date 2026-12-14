@@ -1820,9 +1820,9 @@ impl BlockEntityRenderer {
         defaults: &horizon_world::item_defaults::ItemDefaults,
     ) -> Result<Self> {
         let owned_models = if models.is_none() {
-            Some(serde_json::from_slice::<Value>(&std::fs::read(
-                root.prepared().join("entity-models.json"),
-            )?)?)
+            Some(horizon_world::json_file::read(
+                &root.prepared().join("entity-models.json"),
+            )?)
         } else {
             None
         };

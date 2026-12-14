@@ -342,7 +342,7 @@ impl AnimateTables {
             })
             .collect();
         let bundle: BTreeMap<String, String> =
-            serde_json::from_slice(&std::fs::read(root.join("block-tags.json"))?)?;
+            horizon_world::json_file::read(&root.join("block-tags.json"))?;
         let mut definitions = TagDefinitions::default();
         for (name, text) in bundle {
             definitions.apply_json(&name, "vanilla", &text)?;
@@ -359,9 +359,15 @@ impl AnimateTables {
                 })
                 .collect()
         };
-        let behaviour: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("block-behaviours.json"))?)?;
-        let ignite_odds = behaviour["fire"]["igniteOdds"].as_object();
+        // Animation needs only the fire rules, even when the simulation
+        // restored its behaviour tables from a snapshot.
+        #[derive(serde::Deserialize)]
+        struct Rules {
+            #[serde(default)]
+            fire: serde_json::Value,
+        }
+        let rules: Rules = horizon_world::json_file::read(&root.join("block-behaviours.json"))?;
+        let ignite_odds = rules.fire["igniteOdds"].as_object();
         let burnable = (0..registry.len() as u32)
             .map(|id| {
                 // FireBlock.getIgniteOdds: a waterlogged state never burns.

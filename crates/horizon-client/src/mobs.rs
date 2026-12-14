@@ -181,7 +181,7 @@ use horizon_core::{
 use horizon_world::block_collision::BlockCollisionRegistry;
 use horizon_world::native_load_context::LoopContext;
 use serde_json::Value;
-use std::{collections::HashMap, fs, path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 mod model;
 use model::ModelNormals;
@@ -392,7 +392,7 @@ impl MobTypes {
         attributes: &horizon_world::attributes::entity::Catalog,
     ) -> crate::Result<Self> {
         let attribute_bounds = finalize::AttrBounds::of(attributes);
-        let bytes = fs::read(root.join("entity-types.json"))?;
+        let bytes = horizon_world::json_file::read_bytes(&root.join("entity-types.json"))?;
         let types: Value = serde_json::from_slice(&bytes)?;
         let exact = exact_attributes(&bytes);
         let models = models_needed
@@ -440,7 +440,7 @@ impl MobTypes {
                 ),
                 None => {
                     let items: HashMap<String, Value> =
-                        serde_json::from_slice(&fs::read(root.join("items.json"))?)?;
+                        horizon_world::json_file::read(&root.join("items.json"))?;
                     Arc::new(
                         items
                             .into_iter()
@@ -5438,9 +5438,9 @@ pub struct EntityModelDocument(Arc<Value>);
 
 impl EntityModelDocument {
     pub fn load(root: &Path) -> crate::Result<Self> {
-        Ok(Self(Arc::new(serde_json::from_slice(&fs::read(
-            root.join("entity-models.json"),
-        )?)?)))
+        Ok(Self(Arc::new(horizon_world::json_file::read(
+            &root.join("entity-models.json"),
+        )?)))
     }
 
     pub fn model(&self, key: &str) -> Option<Part> {

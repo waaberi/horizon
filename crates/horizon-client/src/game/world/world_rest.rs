@@ -99,10 +99,11 @@ pub(super) fn load_world_rest(
         if !draws {
             return Ok(Default::default());
         }
-        let mut renderer = BlockEntityRenderer::load_with_visibility(
+        let mut renderer = BlockEntityRenderer::load_with_visibility_models_and_defaults(
             resource_root,
             registry,
             visibility,
+            entity_models.map(|models| models.value()),
             resources.item_defaults(),
         )?;
         renderer.add_mod_signs(facts, registry);
