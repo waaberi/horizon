@@ -182,8 +182,13 @@ export async function createGpu({ canvas, memory, release, display, fail = repor
   function mappedBytes(range, size) {
     const { buffer, offset } = get(range);
     // Mapped-at-creation buffers have no mapAsync callback.
-    const view = mappings.get(buffer) ?? mapView(buffer, 0, buffer.size);
-    return new Uint8Array(view.data, offset - view.offset, size >>> 0);
+    try {
+      const view = mappings.get(buffer) ?? mapView(buffer, 0, buffer.size);
+      return new Uint8Array(view.data, offset - view.offset, size >>> 0);
+    } catch (error) {
+      // Device loss can detach a buffer before the lost promise settles.
+      fail(error);
+    }
   }
 
   const decoder = new TextDecoder();
@@ -307,7 +312,7 @@ export async function createGpu({ canvas, memory, release, display, fail = repor
     wait_for_queue: new WebAssembly.Suspending(submission => {
       const index = submission >>> 0;
       const work = index && index <= finished ? null : uploads.get(index) ?? device.queue.onSubmittedWorkDone();
-      return Promise.all([...pending, work]);
+      return Promise.all([...pending, work?.catch(fail)]);
     }),
     work_done: () => track(device.queue.onSubmittedWorkDone()),
     completed: () => ready.shift() || 0,
@@ -337,8 +342,11 @@ export async function createGpu({ canvas, memory, release, display, fail = repor
     // wgpu validates a requested range after creating its handle. Access
     // the bytes only once that validation has succeeded.
     get_range: (id, offset) => keep({ buffer: get(id), offset }),
-    read_range: (range, ptr, size) => bytes(ptr, size).set(mappedBytes(range, size)),
-    write_range: (range, ptr, size) => mappedBytes(range, size).set(bytes(ptr, size)),
+    read_range(range, ptr, size) {
+      const data = mappedBytes(range, size);
+      if (data) bytes(ptr, size).set(data);
+    },
+    write_range: (range, ptr, size) => mappedBytes(range, size)?.set(bytes(ptr, size)),
     submit(ptr, count) {
       device.queue.submit(Array.from(words(ptr, count), get));
       const index = ++submission;
