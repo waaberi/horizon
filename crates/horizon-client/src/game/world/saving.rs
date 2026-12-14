@@ -573,17 +573,7 @@ impl Game<'_> {
         {
             return;
         }
-        if icon.path.is_file() {
-            // tryTakeScreenshotIfNeeded's hasWorldScreenshot: it has one, stop asking.
-            self.world_icon = None;
-            return;
-        }
-        // takeAutoScreenshot only saves with every loaded section rendered, or
-        // the icon would picture the holes the streamer has not filled yet.
-        if self.streaming.pending() != 0
-            || !self.pending_uploads.is_empty()
-            || self.remote_backlog() != 0
-        {
+        if !self.pending_uploads.is_empty() || self.remote_backlog() != 0 {
             return;
         }
         let Some(renderer) = self.renderer.as_mut() else {
@@ -598,6 +588,17 @@ impl Game<'_> {
         if renderer.screenshot.is_some() {
             // F2's or an agent's screenshot owns the frame this time; ours
             // comes around again with the next attempt.
+            return;
+        }
+        // takeAutoScreenshot waits until the streamer has filled the holes.
+        // Take the queue lock only after the cheap checks above.
+        if self.streaming.pending() != 0 {
+            return;
+        }
+        // Check only when we can actually take the screenshot. While chunks
+        // stream in, even a missing icon would cost a file lookup every frame.
+        if icon.path.is_file() {
+            self.world_icon = None;
             return;
         }
         let path = icon.path.clone();
