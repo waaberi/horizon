@@ -217,9 +217,10 @@ try {
   await control('wait-for loaded --timeout 120');
   const { port } = await control('lan open ' + (online ? env.HORIZON_TEST_PORT : '0'));
   if (online) {
-    env.HORIZON_BROWSER_ORIGIN = front.origin;
     bridgePort = Number(new URL(env.HORIZON_TEST_ORIGIN).port);
+    // The TLS proxy publishes its origin after the private asset host binds.
     if (deviceProxy) await setupProxy(Number(front.port));
+    else env.HORIZON_BROWSER_ORIGIN = front.origin;
   } else {
     if (hosted) {
       await setupProxy();
