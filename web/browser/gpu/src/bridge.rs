@@ -66,10 +66,15 @@ pub(super) fn call(target: u32, args: Value) -> Handle {
 // The response helpers use JSPI for error scopes and shader diagnostics. The Rust
 // future is ready once the Wasm stack resumes, including for pollster callers.
 fn response(write: impl FnOnce(*mut u8, usize) -> usize) -> String {
-    let mut bytes = vec![0; 65536];
-    let n = write(bytes.as_mut_ptr(), bytes.len());
-    bytes.truncate(n);
-    String::from_utf8_lossy(&bytes).into_owned()
+    // Two error scopes normally return zero bytes every frame. JSPI suspends
+    // this worker without re-entering Rust, so one scratch buffer suffices.
+    thread_local! {
+        static OUTPUT: RefCell<Vec<u8>> = RefCell::new(vec![0; 64 * 1024]);
+    }
+    OUTPUT.with_borrow_mut(|bytes| {
+        let n = write(bytes.as_mut_ptr(), bytes.len());
+        String::from_utf8_lossy(&bytes[..n]).into_owned()
+    })
 }
 
 pub(super) fn capabilities() -> Value {

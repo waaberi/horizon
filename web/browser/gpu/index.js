@@ -167,13 +167,22 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
     bytes(ptr, data.length).set(data);
     return data.length;
   }
-  function revive(_, value) {
-    // None represents an omitted dictionary member, or a null array slot.
-    if (value === null && !Array.isArray(this)) return undefined;
-    if (typeof value?.$ === "number") return get(value.$);
+  // Walk only containers. A JSON.parse reviver crosses into JS for every
+  // scalar, including each coordinate of every animated texture upload.
+  function resolveHandles(value) {
+    if (typeof value.$ === "number") return get(value.$);
+    for (const key in value) {
+      const child = value[key];
+      if (child === null) {
+        // None omits a dictionary member but keeps an empty array slot.
+        if (!Array.isArray(value)) delete value[key];
+      } else if (typeof child === "object") {
+        value[key] = resolveHandles(child);
+      }
+    }
     return value;
   }
-  const message = (ptr, size) => JSON.parse(decoder.decode(bytes(ptr, size).slice()), revive);
+  const message = (ptr, size) => resolveHandles(JSON.parse(decoder.decode(bytes(ptr, size).slice())));
 
   // Browser promises signal the worker asynchronously. The rendering loop
   // drains completed callback IDs on submission and device polling.
