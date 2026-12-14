@@ -21,7 +21,9 @@ async function canPresent(adapter, { width, height }) {
     const check = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
     check.drawImage(image, 0, 0);
     const [r, g, b] = check.getImageData(0, 0, 1, 1).data;
-    return r === 0 && g === 255 && b === 0;
+    // A working canvas can read back as (0, 254, 0) in Helium. Allow one
+    // step per channel before falling back to full-frame CPU copies.
+    return r <= 1 && g >= 254 && b <= 1;
   } catch {
     return false;
   } finally {

@@ -60,6 +60,9 @@ await withBrowser(files, async page => {
       const proto = OffscreenCanvasRenderingContext2D.prototype;
       const read = proto.getImageData;
       try {
+        proto.getImageData = () => new ImageData(new Uint8ClampedArray([0, 254, 0, 255]), 1);
+        const green = await chooseDisplay(null, canvas);
+        if (!green || green.copy) throw Error('Near-green WebGPU canvas selected the copy path');
         proto.getImageData = () => new ImageData(1, 1);
         const fallback = await chooseDisplay(null, canvas);
         if (!fallback?.copy) throw Error('Blank WebGPU canvas did not select the copy path');
