@@ -48,7 +48,7 @@ fn fixture() -> Value {
             all.insert(format!("minecraft:{model}#{layer}"), part.clone());
         }
     }
-    for model in ["armor_stand", "armor_stand_small"] {
+    for model in ["armor_stand", "armor_stand_small", "elytra", "elytra_baby"] {
         all.insert(format!("minecraft:{model}#main"), part.clone());
     }
     // Discovery must exclude other models and non-main boat layers.
@@ -77,7 +77,7 @@ impl Drop for FixtureRoot {
 }
 
 // Preserve the previous production algorithm: one discovery parse, then a full
-// file read/parse through load_model for each of the 42 selected layers.
+// file read/parse through load_model for each selected layer.
 fn baseline(root: &Path) -> BTreeMap<String, Part> {
     let mut models = BTreeMap::new();
     if let Ok(bytes) = fs::read(root.join("entity-models.json"))
@@ -108,6 +108,11 @@ fn baseline(root: &Path) -> BTreeMap<String, Part> {
             if let Some(part) = load_model(root, &format!("minecraft:{model}#{slot}")) {
                 models.insert(format!("{model}/{slot}"), part);
             }
+        }
+    }
+    for model in ["elytra", "elytra_baby"] {
+        if let Some(part) = load_model(root, &format!("minecraft:{model}#main")) {
+            models.insert(format!("player/{model}"), part);
         }
     }
     // The fixture contains only entity-models.json; armor equipment is absent.
@@ -188,7 +193,7 @@ fn entity_model_batches_preserve_parts_missing_layers_and_load_failures() {
     let mut all = fixture();
     fs::write(&file, serde_json::to_vec(&all).unwrap()).unwrap();
     assert_equivalent(&root.0);
-    assert_eq!(optimized(&root.0).len(), 43);
+    assert_eq!(optimized(&root.0).len(), 45);
     all.as_object_mut()
         .unwrap()
         .remove("minecraft:armor_stand_small#main");
@@ -197,7 +202,7 @@ fn entity_model_batches_preserve_parts_missing_layers_and_load_failures() {
         .remove("minecraft:boat/oak#main");
     fs::write(&file, serde_json::to_vec(&all).unwrap()).unwrap();
     assert_equivalent(&root.0);
-    assert_eq!(optimized(&root.0).len(), 41);
+    assert_eq!(optimized(&root.0).len(), 43);
     let document = EntityModelDocument::load(&root.0).unwrap();
     let mut first = document.model("minecraft:armor_stand#main").unwrap();
     first.children.clear();
