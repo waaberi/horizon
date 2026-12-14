@@ -28,9 +28,13 @@ const files = new Map([
   ['/test.js', ['text/javascript', `
     import { createGpu } from '/gpu/index.js';
     import { createWasi, WasiExit } from '/wasi/index.js';
-    self.onmessage = async ({ data: { canvas, memory, port } }) => {
+    self.onmessage = async ({ data: { canvas, memory, port, powerPreference } }) => {
       try {
-        const gpu = await createGpu({ canvas, memory });
+        const gpu = await createGpu({ canvas, memory, powerPreference });
+        // Exercise presentation between repaints. The full-game test
+        // covers the default, repaint-paced path.
+        const present = gpu.horizon_gpu.present;
+        gpu.horizon_gpu.present = () => present(false);
         const wasi = createWasi({ memory, port });
         const { instance } = await WebAssembly.instantiateStreaming(fetch('/test.wasm'), {
           env: { memory }, ...wasi, ...gpu,
@@ -68,22 +72,38 @@ try {
   page.on('console', m => console.log(m.text()));
   await page.goto('https://localhost/');
   await page.evaluate(async hardware => {
+    const { chooseDisplay } = await import('/gpu/index.js');
+    const canvas = document.querySelector('canvas');
+    const display = await chooseDisplay(null, canvas);
+    if (!display || display.copy) throw Error('Expected a working direct WebGPU canvas');
+    if (navigator.platform.startsWith('Linux')) {
+      // A usable adapter may still produce black when the compositor imports
+      // its texture. Leave the actual game canvas available for the CPU path.
+      const proto = OffscreenCanvasRenderingContext2D.prototype;
+      const read = proto.getImageData;
+      try {
+        proto.getImageData = () => new ImageData(1, 1);
+        const fallback = await chooseDisplay(null, canvas);
+        if (!fallback?.copy) throw Error('Blank WebGPU canvas did not select the copy path');
+      } finally {
+        proto.getImageData = read;
+      }
+    }
     const { startFileSystem } = await import('/wasi/index.js');
     const memory = new WebAssembly.Memory({ initial: 512, maximum: 65536, shared: true });
     const fs = await startFileSystem({ memory, database: 'gpu-fixture' });
     const worker = new Worker('/test.js', { type: 'module' });
     try {
       if (hardware) {
-        const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+        const adapter = await navigator.gpu.requestAdapter({ powerPreference: display.powerPreference });
         if (!adapter || adapter.info.isFallbackAdapter) throw Error('Hardware WebGPU unavailable');
       }
-      const canvas = document.querySelector('canvas');
       const offscreen = canvas.transferControlToOffscreen();
       await new Promise((resolve, reject) => {
         worker.onmessage = ({ data }) => data.error ? reject(Error(data.error)) : resolve();
         worker.onerror = event => reject(Error(event.message));
         const port = fs.connect();
-        worker.postMessage({ canvas: offscreen, port, memory }, [offscreen, port]);
+        worker.postMessage({ canvas: offscreen, port, memory, powerPreference: display.powerPreference }, [offscreen, port]);
         setTimeout(() => reject(Error('WebGPU test timed out')), 30000);
       });
 

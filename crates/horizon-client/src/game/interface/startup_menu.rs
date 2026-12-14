@@ -540,7 +540,12 @@ impl Loading {
     pub(super) fn apply_menu_settings(&mut self) {
         if let Some(renderer) = &mut self.renderer {
             renderer.gamma = self.settings.gamma;
-            renderer.set_present_mode(self.settings.vsync, self.settings.horizon.present_mode);
+            // The startup menu has no game frame limiter. Keep it paced by
+            // the browser until the game applies the saved VSync setting.
+            renderer.set_present_mode(
+                cfg!(target_os = "wasi") || self.settings.vsync,
+                self.settings.horizon.present_mode,
+            );
         }
 
         super::narrator::sync(&self.settings);

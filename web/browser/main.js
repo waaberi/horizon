@@ -2,9 +2,11 @@ import { startFileSystem } from './wasi/index.js';
 import { asset, request } from './wasi/resources.js';
 import { attachWindow, canvasSize } from './window/host.js';
 import { createAudio } from './audio/index.js';
-import { requestAdapter } from './gpu/index.js';
+import { chooseDisplay } from './gpu/index.js';
 
 const params = new URLSearchParams(location.search);
+const scale = Number(params.get('scale'));
+const renderScale = scale >= 0.5 && scale <= 1 ? scale : 1;
 const multiplayer = params.has('online');
 const canvas = document.querySelector('#game');
 const loading = document.querySelector('#loading');
@@ -66,13 +68,14 @@ async function launchArgs({ width, height }) {
 async function start() {
   if (!crossOriginIsolated) throw new Error('This page requires cross-origin isolation. Use tools/browser.py to serve it.');
   if (!WebAssembly.Suspending || !WebAssembly.promising) throw new Error('This browser needs WebAssembly JSPI. Try a current Chromium build.');
-  const args = await launchArgs(canvasSize(canvas));
+  const size = canvasSize(canvas, renderScale);
+  const args = await launchArgs(size);
   if (!args) return;
-  const mode = params.get('display');
-  const copy = mode === 'copy' || (mode !== 'direct' && navigator.platform.startsWith('Linux'));
-  if (!await requestAdapter(copy)) {
+  const display = await chooseDisplay(params.get('display'), size);
+  if (!display) {
     throw new Error('WebGPU is unavailable. Check hardware acceleration and Vulkan in chrome://gpu, then restart the browser.');
   }
+  const { copy, powerPreference } = display;
   const memory = new WebAssembly.Memory({ initial: 4096, maximum: 65536, shared: true });
   const ids = new Int32Array(new SharedArrayBuffer(4));
   // Horizon sizes several pools from this count. Up to three terrain jobs
@@ -81,6 +84,9 @@ async function start() {
   const env = {
     HOME: '/game', HORIZON_HOME: '/game', XDG_DATA_HOME: '/game', XDG_CONFIG_HOME: '/game',
     HORIZON_INSTANCE_ID: String(crypto.getRandomValues(new Uint32Array(1))[0] || 1),
+    // WebGPU emulates multi-draw with a JS call per section. Let the renderer
+    // group terrain by buffer page on devices that support its compute pass.
+    HORIZON_FLAT_DRAWS: '1',
     HORIZON_SUBMIT_THREAD: '0', HORIZON_WORKER_THREADS: String(cores), HORIZON_NO_DATA_FILE: '1',
   };
   const workers = new Set();
@@ -119,7 +125,9 @@ async function start() {
         const image = new ImageData(pixels, stride);
         if (canvas.width !== width) canvas.width = width;
         if (canvas.height !== image.height) canvas.height = image.height;
-        canvas.getContext('2d', { alpha: false, willReadFrequently: true }).putImageData(image, 0, 0);
+        // The page only writes this canvas. Let the browser accelerate it
+        // even when WebGPU presentation itself needed the readback path.
+        canvas.getContext('2d', { alpha: false }).putImageData(image, 0, 0);
         worker.postMessage({ recycle: pixels }, [pixels.buffer]);
       } else if (data.spawn) spawn(data.spawn);
       else if (data.gpuRelease !== undefined) root.postMessage(data);
@@ -135,8 +143,13 @@ async function start() {
       }
     };
     const port = fs.connect();
-    worker.postMessage({ module, memory, ids, port, canvas: surface, args, env, shared: audio.shared, tid, arg },
-      surface && !copy ? [port, surface] : [port]);
+    // Only the initial thread builds the index in shared WASM memory.
+    const index = surface ? fs.index : undefined;
+    const transfers = [port];
+    if (index) transfers.push(index.buffer);
+    if (surface && !copy) transfers.push(surface);
+    worker.postMessage({ module, memory, ids, port, pack: fs.pack, index, canvas: surface,
+      powerPreference, args, env, shared: audio.shared, tid, arg }, transfers);
     return worker;
   }
   try {
@@ -148,11 +161,11 @@ async function start() {
     fs = files;
     url = URL.createObjectURL(script);
     status.textContent = 'Starting the game…';
-    const { width, height } = canvasSize(canvas);
+    const { width, height } = canvasSize(canvas, renderScale);
     canvas.width = width;
     canvas.height = height;
     root = spawn({ canvas: copy ? { width, height, copy } : canvas.transferControlToOffscreen() });
-    detach = attachWindow(canvas, root);
+    detach = attachWindow(canvas, root, renderScale);
   } catch (error) {
     await stop(error);
   }

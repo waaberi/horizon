@@ -5,10 +5,13 @@ static BROWSER_INSTANCE: std::sync::OnceLock<fn() -> wgpu::Instance> = std::sync
 
 /// The browser executable supplies a WebGPU device bridge in its owning worker.
 #[cfg(target_os = "wasi")]
-pub fn set_browser_instance(create: fn() -> wgpu::Instance) {
+pub fn set_browser_instance(create: fn() -> wgpu::Instance, limits: &wgpu::Limits) {
     BROWSER_INSTANCE
         .set(create)
         .expect("one renderer per browser worker");
+    // Large packs can plan their sprite arrays before the first menu frame.
+    // Otherwise the loader could wait for the renderer that needs its atlas.
+    note_adapter_sprite_arrays(limits);
 }
 
 /// The wgpu instance options, without wgpu's validation of indirect draws

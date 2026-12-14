@@ -2023,11 +2023,15 @@ impl Audio {
         Self::with_device(root, "")
     }
     pub fn with_device(root: &ResourceSource, device_name: &str) -> Self {
-        Self::with_output(root, true, device_name)
+        Self::with_sounds(root, device_name, SoundRegistry::load(root))
+    }
+    /// Open the chosen device with the sound files already indexed by the loader.
+    pub fn with_sounds(root: &ResourceSource, device_name: &str, registry: SoundRegistry) -> Self {
+        Self::with_output(root, true, device_name, registry)
     }
     /// No output device: the dedicated server.
     pub fn silent(root: &ResourceSource) -> Self {
-        Self::with_output(root, false, "")
+        Self::with_output(root, false, "", SoundRegistry::load(root))
     }
     /// The output device asked for (`soundDevice`), empty for the system's default; the
     /// default plays when that one can't be opened, as in vanilla.
@@ -2044,8 +2048,12 @@ impl Audio {
         self.engine.set_loop_context(context);
         self.engine.notify_loaded();
     }
-    fn with_output(root: &ResourceSource, output: bool, target_device: &str) -> Self {
-        let registry = SoundRegistry::load(root);
+    fn with_output(
+        root: &ResourceSource,
+        output: bool,
+        target_device: &str,
+        registry: SoundRegistry,
+    ) -> Self {
         if output && registry.is_empty() {
             // The game then plays nothing on a working output (#1035, #1076).
             log::warn!(

@@ -12,7 +12,7 @@ unsafe extern "C" {
     fn info(output: *mut u8, capacity: usize) -> usize;
     fn pending() -> bool;
     fn event(output: *mut u8, capacity: usize) -> usize;
-    fn pop_error(output: *mut u8, capacity: usize) -> usize;
+    fn read_error(scope: u32, output: *mut u8, capacity: usize) -> usize;
     fn compilation_info(shader: u32, output: *mut u8, capacity: usize) -> usize;
     fn wait_for_queue();
     fn write_buffer(buffer: u32, offset: f64, data: *const u8, len: usize);
@@ -83,9 +83,9 @@ pub(super) fn next_event() -> Option<String> {
     unsafe { pending().then(|| response(|ptr, len| event(ptr, len))) }
 }
 
-pub(super) fn error_scope() -> String {
-    // SAFETY: the output allocation lives across suspension.
-    response(|ptr, len| unsafe { pop_error(ptr, len) })
+pub(super) fn error_scope(scope: &Handle) -> String {
+    // SAFETY: both the promise handle and the output allocation live across suspension.
+    response(|ptr, len| unsafe { read_error(scope.0, ptr, len) })
 }
 
 pub(super) fn diagnostics(shader: u32) -> String {

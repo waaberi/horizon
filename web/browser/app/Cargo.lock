@@ -874,6 +874,7 @@ version = "0.1.0"
 dependencies = [
  "horizon-client",
  "horizon-client-render",
+ "horizon-core",
  "horizon-engine-slots",
  "horizon-mod-package",
  "horizon-mod-vocab",

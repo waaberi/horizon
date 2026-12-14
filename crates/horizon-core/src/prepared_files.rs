@@ -62,9 +62,18 @@ struct Entry {
     data: (u64, u64),
 }
 
-/// An open `horizon-data.bin`.
+enum Source {
+    Disk(File),
+    #[cfg(any(target_os = "wasi", test))]
+    Bundle {
+        root: PathBuf,
+        copy: fn(usize, &mut [u8]),
+    },
+}
+
+/// An open `horizon-data.bin` or its read-only browser equivalent.
 pub struct PreparedFiles {
-    file: File,
+    source: Source,
     names: Box<str>,
     entries: Box<[Entry]>,
 }
@@ -86,7 +95,23 @@ impl PreparedFiles {
             .ok()?;
         let (offset, len) = self.entries[i].data;
         let mut bytes = vec![0; len.min(max) as usize];
-        Some(read_at(&self.file, &mut bytes, offset).map(|()| bytes))
+        match &self.source {
+            Source::Disk(file) => Some(read_at(file, &mut bytes, offset).map(|()| bytes)),
+            #[cfg(any(target_os = "wasi", test))]
+            Source::Bundle { root, copy } => {
+                if !bytes.is_empty() {
+                    if offset == u64::MAX {
+                        // A separately downloaded file, e.g. a non-English locale.
+                        return Some(File::open(root.join(name)).and_then(|mut f| {
+                            f.read_exact(&mut bytes)?;
+                            Ok(bytes)
+                        }));
+                    }
+                    copy(offset as usize, &mut bytes);
+                }
+                Some(Ok(bytes))
+            }
+        }
     }
     /// The files under `dir` (`/`-separated, from the root) and its
     /// subfolders, in name order, by their names from the root; `None` when
@@ -95,16 +120,15 @@ impl PreparedFiles {
         if !holds_folder(dir) {
             return None;
         }
-        let prefix = format!("{dir}/");
-        let start = self
-            .entries
-            .partition_point(|e| self.name(e) < prefix.as_str());
-        let names: Vec<&str> = self.entries[start..]
+        let names = self.with_prefix(&format!("{dir}/")).collect::<Vec<_>>();
+        (!names.is_empty()).then_some(names)
+    }
+    fn with_prefix<'a>(&'a self, prefix: &str) -> impl Iterator<Item = &'a str> {
+        let start = self.entries.partition_point(|e| self.name(e) < prefix);
+        self.entries[start..]
             .iter()
             .map(|e| self.name(e))
-            .take_while(|n| n.starts_with(&prefix))
-            .collect();
-        (!names.is_empty()).then_some(names)
+            .take_while(move |n| n.starts_with(prefix))
     }
     fn open(root: &Path) -> io::Result<Option<Self>> {
         let path = root.join(FILE_NAME);
@@ -159,7 +183,7 @@ impl PreparedFiles {
             })
             .collect();
         let files = Self {
-            file,
+            source: Source::Disk(file),
             names: names.into(),
             entries,
         };
@@ -182,8 +206,15 @@ impl PreparedFiles {
     }
 }
 
+#[cfg(any(target_os = "wasi", test))]
+pub mod bundle;
+
 /// `root`'s file, opened once per process; `None` when it has no usable one.
 pub fn open(root: &Path) -> Option<Arc<PreparedFiles>> {
+    #[cfg(any(target_os = "wasi", test))]
+    if let Some(files) = bundle::open(root) {
+        return Some(files);
+    }
     type Opened = Vec<(PathBuf, Option<Arc<PreparedFiles>>)>;
     static OPENED: Mutex<Opened> = Mutex::new(Vec::new());
     let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -493,6 +524,47 @@ mod tests {
             fs::write(path, bytes).unwrap();
         }
         root
+    }
+
+    #[test]
+    fn bundled_files_share_the_prepared_lookup_and_keep_deferred_media() {
+        let root = root("bundle");
+        let assets = root.join("assets");
+        let sounds = assets.join("minecraft/sounds");
+        let locale = assets.join("minecraft/lang/fr_ca.json");
+        fs::create_dir_all(locale.parent().unwrap()).unwrap();
+        fs::write(&locale, b"lang").unwrap();
+        bundle::install(
+            root.clone(),
+            br#"[
+                ["assets/minecraft/sounds/ambient/cave1.ogg",null,4],
+                ["data/test/recipes/a.json",3,2],
+                ["assets/minecraft/lang/fr_ca.json",null,4],
+                ["assets/minecraft/sounds.json",0,3],
+                ["assets/empty",5,0]
+            ]"#,
+            |start, out| out.copy_from_slice(&b"[1]{}"[start..start + out.len()]),
+        );
+        assert_eq!(read(&root.join("data/test/recipes/a.json")).unwrap(), b"{}");
+        assert_eq!(
+            read_head(&assets.join("minecraft/sounds.json"), 2).unwrap(),
+            b"[1"
+        );
+        assert!(read(&assets.join("empty")).unwrap().is_empty());
+        assert_eq!(read(&locale).unwrap(), b"lang");
+        assert_eq!(read_head(&locale, 2).unwrap(), b"la");
+        assert_eq!(
+            bundle::list(&assets, &sounds).unwrap(),
+            ["minecraft/sounds/ambient/cave1.ogg"]
+        );
+        assert_eq!(
+            bundle::contains(&sounds.join("ambient/cave1.ogg")),
+            Some(true)
+        );
+        assert_eq!(bundle::contains(&assets.join("missing")), Some(false));
+        assert_eq!(bundle::list(root.parent().unwrap(), &root), None);
+        assert_eq!(read(&root.join("facts.json")).unwrap(), b"{}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// A writer that stopped midway leaves its temporary file: the next write

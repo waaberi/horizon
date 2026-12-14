@@ -14,7 +14,7 @@ export async function startFileSystem({
     pending.clear();
     onError(failure);
   };
-  worker.onmessage = ({ data: { id, error, file, worldOpen, progress } }) => {
+  worker.onmessage = ({ data: { id, error, file, worldOpen, progress, bundle } }) => {
     if (progress) return onProgress?.(progress);
     if (file) return onDownload?.(file);
     if (worldOpen !== undefined) {
@@ -26,7 +26,7 @@ export async function startFileSystem({
     const { resolve, reject } = pending.get(id);
     pending.delete(id);
     if (error) reject(new Error(error));
-    else resolve();
+    else resolve(bundle);
   };
   function request(op, params = {}) {
     return new Promise((resolve, reject) => {
@@ -36,8 +36,9 @@ export async function startFileSystem({
       worker.postMessage({ id, op, ...params });
     });
   }
+  let bundle;
   try {
-    await request('mount', { memory, database, multiplayer });
+    bundle = await request('mount', { memory, database, multiplayer });
   } catch (error) {
     worker.terminate();
     throw error;
@@ -51,6 +52,7 @@ export async function startFileSystem({
     window.addEventListener('pagehide', checkpoint, { signal });
   }
   return {
+    ...bundle,
     connect() {
       if (failure) throw failure;
       const { port1, port2 } = new MessageChannel();
@@ -80,7 +82,7 @@ export class WasiExit extends Error {
 // Preview 1 layouts use 32-bit pointers and little-endian fields. WebAssembly
 // passes i32 as signed, even if a pointer is in the upper half of 4 GiB.
 export function createWasi({
-  memory, port, args = ['horizon-client'], env = {}, spawn,
+  memory, port, pack, index, args = ['horizon-client'], env = {}, spawn,
   stdout = console.log, stderr = console.error,
 }) {
   const reply = new Int32Array(new SharedArrayBuffer(8));
@@ -203,10 +205,22 @@ export function createWasi({
     wasi: { 'thread-spawn': spawn ?? (() => -1) },
     horizon_net: {
       connect: (...args) => call('net', 'connect', ...args),
+      pack_open: (...args) => call('net', 'pack_open', ...args),
       receive: (...args) => call('net', 'receive', ...args),
       send: (...args) => call('net', 'send', ...args),
       close: id => call('net', 'close', id),
     },
-    horizon_files: { download: fd => call('download', fd) },
+    horizon_files: {
+      download: fd => call('download', fd),
+      index_size: () => index.length,
+      read_index(dest, len) {
+        new Uint8Array(memory.buffer, dest >>> 0, len >>> 0).set(index);
+        index = undefined;
+      },
+      read_asset(offset, dest, len) {
+        const bytes = new Uint8Array(pack, offset >>> 0, len >>> 0);
+        new Uint8Array(memory.buffer, dest >>> 0, len >>> 0).set(bytes);
+      },
+    },
   };
 }

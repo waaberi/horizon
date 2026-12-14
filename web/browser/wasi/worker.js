@@ -1,13 +1,12 @@
 // IndexedDB lives on the file worker too, so writes can complete even when
 // every WebAssembly worker is blocked in fd_sync.
-import { mount } from './files.js';
+import { mount, PAGE } from './files.js';
 import { readAssets } from './resources.js';
 
-let invoke, sockets, db, releaseLock, timer, pending;
-let dirty = new Map();
+let invoke, persisted, sockets, db, releaseLock, timer, pending;
 // A region commits sectors first, then its header. Keep short files inline
 // and store the tail in pages, so neither sync copies an entire large region.
-const PAGE = 65536;
+let dirty = new Map();
 const describe = error => error.stack || error.message || String(error);
 
 function records(range) {
@@ -84,7 +83,13 @@ async function flush() {
   pending = new Promise((resolve, reject) => {
     const tx = db.transaction('files', 'readwrite', { durability: 'strict' });
     const files = tx.objectStore('files');
-    tx.oncomplete = () => resolve(0);
+    tx.oncomplete = () => {
+      // A later write or rename may have arrived since this snapshot.
+      for (const [path, { file }] of batch) {
+        if (file && !dirty.has(path)) persisted(path, file);
+      }
+      resolve(0);
+    };
     tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
     try {
       for (const [path, { file, pages }] of batch) {
@@ -111,7 +116,13 @@ async function flush() {
     }
   }).catch(error => {
     for (const [path, entry] of batch) {
-      dirty.set(path, { file: (dirty.get(path) ?? entry).file, pages: null });
+      // Merge any writes that arrived during the transaction. A timestamp
+      // change may have only the first page resident, so turning it into a
+      // full rewrite on retry would discard the untouched pages on disk.
+      const newer = dirty.get(path);
+      if (!newer) dirty.set(path, entry);
+      else if (!entry.pages) newer.pages = null;
+      else if (newer.pages) for (const page of entry.pages) newer.pages.add(page);
     }
     throw error;
   }).finally(() => { pending = undefined; });
@@ -149,12 +160,16 @@ self.onmessage = async ({ data }) => {
     if (op === 'mount') {
       if (data.multiplayer) sockets = (await import('./network.js')).network(data.memory);
       const stored = await open(data.database);
-      const assets = await readAssets(progress => postMessage({ progress }), data.multiplayer);
-      invoke = mount({
+      const { assets, pack } = await readAssets(progress => postMessage({ progress }), data.multiplayer);
+      const mounted = mount({
         memory: data.memory, assets, stored, readFile, changed, flush,
         download: file => postMessage({ file }),
         worldOpen: open => postMessage({ worldOpen: open }),
       });
+      invoke = mounted.invoke;
+      persisted = mounted.persisted;
+      const index = new TextEncoder().encode(JSON.stringify(mounted.index));
+      return postMessage({ id, bundle: { pack, index } }, [index.buffer]);
     } else {
       await flush();
       if (op === 'close') {

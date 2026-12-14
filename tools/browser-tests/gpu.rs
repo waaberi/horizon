@@ -21,8 +21,26 @@ fn main() {
         adapter.limits().max_texture_array_layers
     );
     let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    // A frame pops both scopes before reading either result. An invalid
+    // buffer must still reach the validation scope when read second.
+    let memory = device.push_error_scope(g::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(g::ErrorFilter::Validation);
+    drop(device.create_buffer(&g::BufferDescriptor {
+        label: None,
+        size: 16,
+        usage: g::BufferUsages::MAP_READ | g::BufferUsages::VERTEX,
+        mapped_at_creation: false,
+    }));
+    let validation = validation.pop();
+    let memory = memory.pop();
+    assert!(block_on(memory).is_none());
+    assert!(matches!(
+        block_on(validation),
+        Some(g::Error::Validation { .. })
+    ));
+
     let mut config = surface.get_default_config(&adapter, 64, 64).unwrap();
-    config.usage |= g::TextureUsages::COPY_SRC;
+    config.usage |= g::TextureUsages::COPY_SRC | g::TextureUsages::COPY_DST;
     surface.configure(&device, &config);
     let g::CurrentSurfaceTexture::Success(frame) = surface.get_current_texture() else {
         panic!()
@@ -228,6 +246,17 @@ fn main() {
     // Neither registration should block waiting for a new browser task.
     assert!(rx.try_recv().is_err() && submitted.try_recv().is_err());
     queue.present(frame);
+    // Start another frame before the worker can repaint. The page must
+    // still see the completed HUD, including the black pixel at the origin.
+    let g::CurrentSurfaceTexture::Success(next) = surface.get_current_texture() else {
+        panic!()
+    };
+    queue.write_texture(
+        next.texture.as_image_copy(),
+        &[255; 4],
+        g::TexelCopyBufferLayout::default(),
+        g::Extent3d::default(),
+    );
     if let Some(e) = block_on(scope.pop()) {
         panic!("webgpu validation: {e:?}");
     }

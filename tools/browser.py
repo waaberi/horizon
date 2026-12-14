@@ -179,6 +179,8 @@ def cargo(release):
     env["RUSTFLAGS"] = (
         "-C link-arg=--max-memory=4294967296 -C link-arg=-zstack-size=16777216"
     )
+    if release:
+        env["RUSTFLAGS"] += " -C target-feature=+simd128"
     flags = ["--release"] if release else []
     subprocess.run(
         [

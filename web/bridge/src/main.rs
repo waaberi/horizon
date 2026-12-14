@@ -1,6 +1,7 @@
 //! Authentication and WebSocket-to-Minecraft relay for the browser client.
 //! Only the front end (or its reverse proxy) needs a public-facing URL.
 mod auth;
+mod pack;
 mod relay;
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,7 @@ struct App {
     servers: relay::Servers,
     provider: Provider,
     http: auth::Services,
+    pack_http: reqwest::Client,
     store: Option<Store>,
     sessions: Mutex<HashMap<String, Session>>,
     capacity: usize,
@@ -55,7 +57,7 @@ struct Session {
     remembered: bool,
     player: Arc<Account>,
     // Dropping the last sender on logout also closes any active connections.
-    sockets: watch::Sender<Mutex<usize>>,
+    sockets: watch::Sender<Mutex<relay::Sockets>>,
 }
 
 impl App {
@@ -156,7 +158,7 @@ impl App {
         // launcher in another tab must not tear that connection down.
         let sockets = sessions
             .remove(id)
-            .map_or_else(|| watch::channel(Mutex::new(0)).0, |s| s.sockets);
+            .map_or_else(|| watch::channel(Mutex::default()).0, |s| s.sockets);
         let session = Session {
             expires,
             last_used: now,
@@ -406,6 +408,7 @@ fn router(app: Shared) -> Router {
         .route("/callback", get(callback))
         .route("/logout", post(logout))
         .route("/socket", get(relay::socket))
+        .route("/pack", post(pack::download))
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(app.clone(), protect))
         .with_state(app)
@@ -493,6 +496,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         servers,
         provider,
         http,
+        pack_http: pack::client().build()?,
         sessions: Mutex::default(),
         capacity,
         extra_sockets: relay::extra_sockets(capacity),

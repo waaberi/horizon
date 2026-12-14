@@ -11,7 +11,10 @@ const target = 'wasm32-wasip1-threads';
 execFileSync('cargo', [
   'build', '--manifest-path', join(root, 'web/browser/window/Cargo.toml'),
   '--example', 'window', '--target', target, '--target-dir', build,
-], { stdio: 'inherit' });
+], {
+  stdio: 'inherit',
+  env: { ...process.env, RUSTFLAGS: process.env.RUSTFLAGS || '-C link-arg=--max-memory=4294967296' },
+});
 const files = new Map([
   ['/host.js', ['text/javascript', readFileSync(join(root, 'web/browser/window/host.js'))]],
   ['/keyboard.js', ['text/javascript', readFileSync(join(root, 'web/browser/window/keyboard.js'))]],
@@ -23,9 +26,14 @@ const files = new Map([
       if (!canvas) return;
       try {
         const memory = new WebAssembly.Memory({initial:512, maximum:65536, shared:true});
-        const stdout = line => postMessage({line});
+        let paint = 0, delayed = false;
+        addEventListener('message', ({data}) => { if (data.delayed) delayed = true; });
+        requestAnimationFrame(function tick() { ++paint; requestAnimationFrame(tick); });
+        const stdout = line => postMessage({line, paint});
         const wasi = createWasi({memory, port:new MessageChannel().port1, stdout, stderr:stdout});
-        const imports = {env:{memory}, horizon_window:windowImports({memory, canvas}), ...wasi};
+        const imports = {env:{memory}, horizon_window:windowImports({
+          memory, canvas, repaintOverdue: () => delayed,
+        }), ...wasi};
         const {instance} = await WebAssembly.instantiateStreaming(fetch('./window.wasm'), imports);
         await WebAssembly.promising(instance.exports._start)();
         stdout('done');
@@ -44,14 +52,21 @@ await withBrowser(files, async page => {
     Object.assign(canvas, {width, height});
     const worker = new Worker('/worker.js', { type: 'module' });
     window.lines = [];
+    window.redraws = [];
     worker.onmessage = ({data}) => {
       if (data.error) window.error = data.error;
       if (data.line) window.lines.push(data.line);
+      if (data.line === 'frame') window.redraws.push(data.paint);
     };
     worker.onerror = e => window.error = e.message;
     const offscreen = canvas.transferControlToOffscreen();
     worker.postMessage({canvas:offscreen}, [offscreen]);
+    window.delayRepaint = () => worker.postMessage({delayed:true});
     window.dispose = attachWindow(canvas, worker);
+    window.rescale = scale => {
+      window.dispose();
+      window.dispose = attachWindow(canvas, worker, scale);
+    };
     window.pads = [];
     Object.defineProperty(navigator, 'getGamepads', {value: () => window.pads});
   });
@@ -100,6 +115,26 @@ await withBrowser(files, async page => {
   await expect('motion 16,10');
   await page.evaluate(() => document.exitPointerLock());
   await expect('Escape Pressed');
+  // A reduced backing resolution still has to agree with pointer hit testing.
+  await page.evaluate(() => window.rescale(0.75));
+  await expect('size 1350x938 @1.5');
+  await page.setViewportSize({width:900, height:600});
+  await expect('size 1350x900 @1.5');
+  await page.mouse.move(450, 300);
+  await expect('cursor 675,450');
+  // Compare redraws against actual worker repaints, independent of monitor Hz.
+  await page.evaluate(() => { window.redraws = []; });
+  await page.keyboard.press('u');
+  await page.waitForFunction(() => window.redraws.length >= 9);
+  const frames = await page.evaluate(() => window.redraws);
+  assert.ok(new Set(frames.slice(0, 8)).size < 8, 'VSync off still waits for each repaint');
+  assert.ok(frames[8] > frames[7], 'Re-enabling VSync did not wait for repaint');
+  // A backed-up compositor must get a turn even with VSync disabled.
+  await page.evaluate(() => { window.redraws = []; window.delayRepaint(); });
+  await page.keyboard.press('u');
+  await page.waitForFunction(() => window.redraws.length >= 9);
+  const delayed = await page.evaluate(() => window.redraws);
+  assert.ok(delayed[7] > delayed[0], 'Render loop ran ahead of overdue repaints');
   await page.keyboard.press('Enter');
   await expect('done');
   await page.evaluate(() => window.dispose());

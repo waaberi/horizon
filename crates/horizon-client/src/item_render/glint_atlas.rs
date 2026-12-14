@@ -6,12 +6,21 @@ use std::collections::HashMap;
 
 type Entry = (String, u32, u32);
 
-/// `SpriteSourceList.list` and `SpriteResourceLoader.loadSprite` for the non-mipmapped ITEMS atlas.
+pub(super) struct Sprites {
+    entries: Vec<Entry>,
+    names: Vec<String>,
+}
+
 pub(super) fn load(
     root: &ResourceSource,
     padding: u32,
     maximum: u32,
 ) -> crate::Result<HashMap<String, Rect>> {
+    pack(&read(root), padding, maximum)
+}
+
+/// `SpriteSourceList.list` and `SpriteResourceLoader.loadSprite` for the non-mipmapped ITEMS atlas.
+pub(super) fn read(root: &ResourceSource) -> Sprites {
     let sources = atlas_sources::atlases(root);
     let sources = sources
         .get("minecraft:items")
@@ -69,16 +78,24 @@ pub(super) fn load(
             entries.push((id, w, h));
         }
     }
-    let mut sprites = stitch(&entries, padding, maximum).ok_or_else(|| {
+    Sprites { entries, names }
+}
+
+pub(super) fn pack(
+    input: &Sprites,
+    padding: u32,
+    maximum: u32,
+) -> crate::Result<HashMap<String, Rect>> {
+    let mut sprites = stitch(&input.entries, padding, maximum).ok_or_else(|| {
         std::io::Error::other(format!(
             "item atlas does not fit texture limit {maximum} with padding {padding}"
         ))
     })?;
     // TextureAtlas.getSprite returns missingno for rejected or unplaced source sprites.
     if let Some(missing) = sprites.get("missingno").copied() {
-        for name in names {
+        for name in &input.names {
             sprites
-                .entry(super::sprite_name(&name).to_owned())
+                .entry(super::sprite_name(name).to_owned())
                 .or_insert(missing);
         }
     }

@@ -32,10 +32,10 @@ export async function asset(url) {
   return response;
 }
 
-// The file worker owns the pack for the whole session. The game reads files
-// through WASI, so neither the bytes nor thousands of views need to cross threads.
+// All workers see the same immutable bytes once the download is complete.
+// Keep the thousands of individual WASI file views on the file worker.
 async function readPack(length, size, progress) {
-  const bytes = new Uint8Array(length);
+  const bytes = new Uint8Array(new SharedArrayBuffer(length));
   if (!length) return bytes;
   // Reads transfer the buffer. Reuse the returned storage instead of allocating
   // another pack's worth of temporary buffers during startup.
@@ -108,5 +108,5 @@ export async function readAssets(progress, multiplayer = false) {
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, pending.length) }, preload));
-  return assets;
+  return { assets, pack: bytes.buffer };
 }

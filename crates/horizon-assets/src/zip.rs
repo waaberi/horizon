@@ -20,7 +20,7 @@ use zip::{CompressionMethod, ZipArchive};
 const MAX_ENTRY: usize = 1 << 30;
 /// The most every entry inflates to together, once per archive: per-entry
 /// limits still let a bomb spend its budget one 1 GiB entry at a time.
-const MAX_TOTAL: usize = 4 << 30;
+const MAX_TOTAL: u64 = 4 << 30;
 
 use crate::resource_source::metadata_fingerprint;
 
@@ -39,24 +39,29 @@ pub struct Zip {
 fn invalid(e: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e.to_string())
 }
-/// `file`'s bytes at `at`, which any number of readers may do at once: the
-/// file has no cursor for them to share.
-fn read_at(file: &fs::File, out: &mut [u8], at: u64) -> io::Result<usize> {
+struct ArchiveFile {
+    file: fs::File,
+    #[cfg(not(any(unix, windows)))]
+    cursor: std::sync::Mutex<()>,
+}
+
+/// Each reader has its own position, even on WASI where the standard
+/// library does not yet expose positional reads on stable Rust.
+fn read_at(file: &ArchiveFile, out: &mut [u8], at: u64) -> io::Result<usize> {
     #[cfg(unix)]
-    return std::os::unix::fs::FileExt::read_at(file, out, at);
+    return std::os::unix::fs::FileExt::read_at(&file.file, out, at);
     #[cfg(windows)]
-    return std::os::windows::fs::FileExt::seek_read(file, out, at);
+    return std::os::windows::fs::FileExt::seek_read(&file.file, out, at);
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (file, out, at);
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "positional file reads are unavailable on this target",
-        ))
+        let _guard = file.cursor.lock().unwrap();
+        let mut input = &file.file;
+        input.seek(SeekFrom::Start(at))?;
+        input.read(out)
     }
 }
 /// The bytes of `file` from `start` to `end`.
-fn read_range(file: &fs::File, start: u64, end: u64) -> io::Result<Vec<u8>> {
+fn read_range(file: &ArchiveFile, start: u64, end: u64) -> io::Result<Vec<u8>> {
     let mut out = vec![0; (end - start) as usize];
     let mut done = 0;
     while done < out.len() {
@@ -73,7 +78,7 @@ fn read_range(file: &fs::File, start: u64, end: u64) -> io::Result<Vec<u8>> {
 #[derive(Clone)]
 struct Reader {
     /// What comes before the tail; none when the tail is the whole archive.
-    file: Option<Arc<fs::File>>,
+    file: Option<Arc<ArchiveFile>>,
     tail: Arc<[u8]>,
     tail_at: u64,
     position: u64,
@@ -120,7 +125,7 @@ impl Zip {
         if self.len > 250 << 20 {
             reader.tail.hash(&mut hash);
             if let Some(file) = &reader.file {
-                metadata_fingerprint(&file.metadata()?)?.hash(&mut hash);
+                metadata_fingerprint(&file.file.metadata()?)?.hash(&mut hash);
             }
         } else {
             reader.position = 0;
@@ -149,8 +154,12 @@ impl Zip {
         Self::open_with(path, true)
     }
     fn open_with(path: &Path, exact: bool) -> io::Result<Self> {
-        let file = fs::File::open(path)?;
-        let len = file.metadata()?.len();
+        let file = ArchiveFile {
+            file: fs::File::open(path)?,
+            #[cfg(not(any(unix, windows)))]
+            cursor: std::sync::Mutex::new(()),
+        };
+        let len = file.file.metadata()?.len();
         let mut tail_at = len.saturating_sub((END_HEADER + u16::MAX as usize) as u64);
         let mut tail = read_range(&file, tail_at, len)?;
         if let Some(end) = find_end(&tail) {
@@ -216,7 +225,7 @@ impl Zip {
             entries,
             folders,
             len,
-            budget: AtomicU64::new(MAX_TOTAL as u64),
+            budget: AtomicU64::new(MAX_TOTAL),
         })
     }
     /// The central directory on, as read at opening: every entry's name, sizes

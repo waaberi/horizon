@@ -86,7 +86,7 @@ async function setupProxy(port = 0) {
   flags.push('--ignore-certificate-errors-spki-list=' + createHash('sha256')
     .update(publicKey.export({ type: 'spki', format: 'der' })).digest('base64'));
   const assetPort = await startAssets(0);
-  const routes = new Set(['/login', '/logout', '/callback', '/device', '/session']);
+  const routes = new Set(['/login', '/logout', '/callback', '/device', '/session', '/pack']);
   proxy = createServer({ cert: readFileSync(cert), key: readFileSync(key) }, (req, res) => {
     const path = req.url.split('?')[0];
     const dynamic = routes.has(path);

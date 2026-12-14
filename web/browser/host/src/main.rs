@@ -1,5 +1,5 @@
 //! Local static host for the browser build. In a hosted deployment an edge
-//! server can serve the same directory and route the six API paths directly.
+//! server can serve the same directory and route the API paths directly.
 mod proxy;
 #[cfg(test)]
 mod tests;
@@ -58,7 +58,7 @@ async fn serve(State(site): State<Site>, mut request: Request, next: Next) -> Re
     if let Some(port) = site.bridge
         && matches!(
             path,
-            "/session" | "/login" | "/device" | "/callback" | "/logout" | "/socket"
+            "/session" | "/login" | "/device" | "/callback" | "/logout" | "/socket" | "/pack"
         )
     {
         return proxy::forward(request, port).await;

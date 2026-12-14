@@ -12,6 +12,53 @@ use std::{
 #[link(wasm_import_module = "horizon_files")]
 unsafe extern "C" {
     fn download(fd: RawFd) -> u32;
+    fn read_asset(offset: usize, dest: *mut u8, len: usize);
+}
+
+#[link(wasm_import_module = "horizon_net")]
+unsafe extern "C" {
+    fn pack_open(url: *const u8, len: usize, timeout: u32, size: *mut i32) -> i32;
+    fn receive(id: i32, buf: *mut u8, len: usize, timeout: u32) -> i32;
+    fn close(id: i32);
+}
+
+fn server_pack(online: bool) {
+    let mut size = -1;
+    // SAFETY: the host reads the URL and writes the size before returning.
+    let mut open = |url: &str| unsafe { pack_open(url.as_ptr(), url.len(), 5000, &mut size) };
+    assert!(open("https://packs.test/unavailable.zip") < 0);
+    if online {
+        for status in [401, 413, 429, 502] {
+            assert_eq!(open(&format!("https://packs.test/{status}")), -status);
+        }
+        let url = "https://packs.test/timeout";
+        let mut unused = -1;
+        // SAFETY: both arguments stay live through the simulated timeout.
+        assert_eq!(
+            unsafe { pack_open(url.as_ptr(), url.len(), 50, &mut unused) },
+            -2
+        );
+    }
+    let id = open("https://packs.test/game.zip");
+    if !online {
+        assert!(id < 0);
+        return;
+    }
+    assert!(id > 0);
+    assert_eq!(size, 8);
+    let mut body = Vec::new();
+    let mut buf = [0; 3];
+    loop {
+        // SAFETY: the host writes at most buf.len() bytes during the call.
+        let n = unsafe { receive(id, buf.as_mut_ptr(), buf.len(), 5000) };
+        assert!(n >= 0);
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&buf[..n as usize]);
+    }
+    unsafe { close(id) };
+    assert_eq!(body, b"PK\x03\x04test");
 }
 
 fn main() {
@@ -23,6 +70,7 @@ fn main() {
     assert_eq!(fs::read("/resources/hit.ogg").unwrap(), b"hit");
     assert!(fs::write("/resources/test", b"overwritten").is_err());
     let mode = env::args().nth(1).unwrap();
+    server_pack(mode == "create");
     if mode == "create" {
         assert!(fs::read("/resources/retry.ogg").is_err());
         assert_eq!(fs::read("/resources/retry.ogg").unwrap(), b"full");
@@ -64,6 +112,23 @@ fn main() {
         assert_eq!(&bytes[524286..524290], b"data");
         assert_eq!(&bytes[1048572..], b"\0\0\0\0");
         assert!(!Path::new("/tmp/high").exists());
+        if env::var_os("TEST_HIGH_POINTERS").is_some() {
+            // Another descriptor still references this region. Force enough
+            // closed files through the cache to evict older persisted tails.
+            let mut held = fs::File::open(&region).unwrap();
+            drop(fs::File::open(&region).unwrap());
+            let large = vec![25; 20 << 20];
+            fs::write("large.bin", &large).unwrap();
+            assert_eq!(fs::read("large.bin").unwrap(), large);
+            let mut tail = [0; 4];
+            held.seek(SeekFrom::Start(524286)).unwrap();
+            held.read_exact(&mut tail).unwrap();
+            assert_eq!(&tail, b"data");
+            drop(held);
+            fs::rename("large.bin", "moved.bin").unwrap();
+            assert_eq!(fs::read("moved.bin").unwrap(), large);
+            assert_eq!(fs::read(region).unwrap(), bytes);
+        }
         return;
     }
 
@@ -84,6 +149,10 @@ fn main() {
     // Pass a live descriptor to another Rust thread. Worker-local descriptor
     // tables would make this return EBADF, or give each thread its own cursor.
     let mut file = thread::spawn(move || {
+        let mut asset = [0; 5];
+        // SAFETY: the supplied destination lives until the synchronous read returns.
+        unsafe { read_asset(3, asset.as_mut_ptr(), asset.len()) };
+        assert_eq!(&asset, b"asset");
         thread::sleep(Duration::from_millis(2));
         // This partial update spans two persisted pages.
         file.seek(SeekFrom::Start(524286)).unwrap();
@@ -116,6 +185,9 @@ fn main() {
         assert_eq!(data, b"header");
         fs::write("/tmp/high", &*data).unwrap();
         assert_eq!(fs::read("/tmp/high").unwrap(), b"header");
+        // SAFETY: the same live page, now read directly from the shared pack.
+        unsafe { read_asset(0, data.as_mut_ptr(), 3) };
+        assert_eq!(data, b"abcder");
     }
     // No explicit sync: settings are written with fs::write just before
     // the test reloads this page.

@@ -12,6 +12,7 @@ resolver = "3"
 [dependencies]
 horizon-protocol = { path = "../../../crates/horizon-protocol" }
 horizon-client = { path = "../../../crates/horizon-client", default-features = false, features = ["system-allocator"] }
+horizon-core = { path = "../../../crates/horizon-core" }
 horizon-engine-slots = { path = "../../../crates/horizon-engine-slots" }
 mod-vocab = { package = "horizon-mod-vocab", path = "../../../crates/horizon-mod-vocab" }
 horizon-mod-package = { path = "../../../crates/horizon-mod-package" }
@@ -37,6 +38,7 @@ overflow-checks = false
 opt-level = 1
 
 [profile.release]
-opt-level = 2
-codegen-units = 32
-strip = "debuginfo"
+opt-level = 3
+lto = "thin"
+codegen-units = 8
+strip = "symbols"

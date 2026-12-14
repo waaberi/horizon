@@ -5,10 +5,10 @@ import { windowImports } from './window/host.js';
 import { audioImports } from './audio/index.js';
 import { createGpu } from './gpu/index.js';
 
-async function run({ module, memory, ids, port, canvas, args, env, shared, tid, arg }) {
+async function run({ module, memory, ids, port, pack, index, canvas, powerPreference, args, env, shared, tid, arg }) {
   Error.stackTraceLimit = 48;
   const wasi = createWasi({
-    memory, port, args, env,
+    memory, port, pack, index, args, env,
     spawn(arg) {
       const tid = Atomics.add(ids, 0, 1) + 2;
       postMessage({ spawn: { tid, arg } });
@@ -17,7 +17,6 @@ async function run({ module, memory, ids, port, canvas, args, env, shared, tid, 
     stdout: line => console.log(line),
     stderr: line => console.info(line),
   });
-  const window = windowImports({ memory, canvas });
   const displayed = [];
   function display(pixels, width, stride) {
     return new Promise(resolve => {
@@ -28,9 +27,10 @@ async function run({ module, memory, ids, port, canvas, args, env, shared, tid, 
     });
   }
   const gpu = await createGpu({
-    memory, canvas, release: id => postMessage({ gpuRelease: id }),
+    memory, canvas, powerPreference, release: id => postMessage({ gpuRelease: id }),
     display: canvas?.copy ? display : undefined,
   });
+  const window = windowImports({ memory, canvas, repaintOverdue: gpu.repaintOverdue });
   if (canvas) {
     addEventListener('message', ({ data }) => {
       if (data.gpuRelease !== undefined) gpu.horizon_gpu.release(data.gpuRelease);
@@ -41,7 +41,7 @@ async function run({ module, memory, ids, port, canvas, args, env, shared, tid, 
     gpu.horizon_gpu.present = new WebAssembly.Suspending(async () => {
       // FIFO on native limits the queue depth. requestAnimationFrame alone
       // doesn't, especially when the GPU is slower than the monitor.
-      const current = present();
+      const current = present(window.vsync);
       current.catch(error => postMessage({ error: String(error) }));
       await (previous ?? current);
       if (!previous) postMessage({ frame: true });

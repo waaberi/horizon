@@ -4,6 +4,8 @@
 //! batch at a time on a thread of its own, every download logged in
 //! `downloads/log.json`, and the cache cut to its 20 newest files on start.
 use super::{Batch, Request};
+use horizon_protocol::resource_pack::NET_TIMEOUT;
+pub use horizon_protocol::resource_pack::{MAX_SIZE, headers};
 use sha1::{Digest, Sha1};
 use std::{
     fs,
@@ -13,30 +15,8 @@ use std::{
     time::SystemTime,
 };
 
-/// `DownloadedPackSource`'s MAX_PACK_SIZE_BYTES (250 MiB).
-pub const MAX_SIZE: u64 = 262_144_000;
 /// `DownloadQueue.MAX_KEPT_PACKS`.
 const MAX_KEPT: usize = 20;
-/// Longest wait for a connection, and for any one read from the server. The
-/// queue runs batches on one thread, so a server that accepts the connection
-/// and then goes silent would otherwise hold the pack screen forever.
-const NET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// `createDownloadHeaders`: who is downloading, with which game.
-pub fn headers(name: &str, uuid: u128) -> Vec<(&'static str, String)> {
-    use horizon_core::version::{RESOURCE_PACK_FORMAT, VANILLA_VERSION, VERSION_ID};
-    vec![
-        ("X-Minecraft-Username", name.to_owned()),
-        ("X-Minecraft-UUID", format!("{uuid:032x}")),
-        ("X-Minecraft-Version", VANILLA_VERSION.to_owned()),
-        ("X-Minecraft-Version-ID", VERSION_ID.to_owned()),
-        (
-            "X-Minecraft-Pack-Format",
-            format!("{}.{}", RESOURCE_PACK_FORMAT.0, RESOURCE_PACK_FORMAT.1),
-        ),
-        ("User-Agent", format!("Minecraft Java/{VANILLA_VERSION}")),
-    ]
-}
 
 /// `HttpUtil.DownloadProgressListener`, on the channel a batch was given.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,6 +170,55 @@ fn touch(path: &Path) {
         .and_then(|f| f.set_modified(SystemTime::now()));
 }
 
+type Response = (Option<u64>, Box<dyn Read>);
+
+#[cfg(not(target_os = "wasi"))]
+fn fetch(
+    url: &str,
+    headers: &[(&'static str, String)],
+    timeout: std::time::Duration,
+) -> Result<Response, String> {
+    let mut call = ureq::AgentBuilder::new()
+        .timeout_connect(timeout)
+        .timeout_read(timeout)
+        .build()
+        .get(url);
+    for (name, value) in headers {
+        call = call.set(name, value);
+    }
+    let response = call.call().map_err(|e| e.to_string())?;
+    let size = response
+        .header("Content-Length")
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    Ok((size, response.into_reader()))
+}
+
+// The browser can't open TCP connections. Only the transport changes here:
+// cached files, progress, size limits and SHA-1 checks stay in this queue.
+#[cfg(target_os = "wasi")]
+type BrowserFetch = fn(&str, std::time::Duration) -> io::Result<Response>;
+#[cfg(target_os = "wasi")]
+static BROWSER_FETCH: std::sync::OnceLock<BrowserFetch> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "wasi")]
+pub fn set_browser_fetch(fetch: BrowserFetch) {
+    BROWSER_FETCH
+        .set(fetch)
+        .expect("one browser pack transport");
+}
+
+#[cfg(target_os = "wasi")]
+fn fetch(
+    url: &str,
+    _headers: &[(&'static str, String)],
+    timeout: std::time::Duration,
+) -> Result<Response, String> {
+    let open = BROWSER_FETCH
+        .get()
+        .ok_or("Missing browser pack transport")?;
+    open(url, timeout).map_err(|e| e.to_string())
+}
+
 /// `HttpUtil.downloadFile`: into `<dir>/<SHA-1>`. With a hash the cached file
 /// is used when it matches, and a download that does not is an error;
 /// without one the file is named after the hash of what came.
@@ -234,18 +263,7 @@ fn download_file_within(
             })
             .map_err(|e| format!("Failed to remove existing file {}: {e}", target.display()))?;
     }
-    let mut call = ureq::AgentBuilder::new()
-        .timeout_connect(timeout)
-        .timeout_read(timeout)
-        .build()
-        .get(&request.url);
-    for (name, value) in headers {
-        call = call.set(name, value);
-    }
-    let response = call.call().map_err(|e| e.to_string())?;
-    let size = response
-        .header("Content-Length")
-        .and_then(|v| v.trim().parse::<u64>().ok());
+    let (size, mut input) = fetch(&request.url, headers, timeout)?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let _ = progress.send(Progress::DownloadStart(size));
     if let Some(size) = size
@@ -255,7 +273,6 @@ fn download_file_within(
             "Filesize is bigger than maximum allowed (file is {size}, limit is {max_size})"
         ));
     }
-    let mut input = response.into_reader();
     let mut report = |written: u64| {
         let _ = progress.send(Progress::Bytes(written));
     };
