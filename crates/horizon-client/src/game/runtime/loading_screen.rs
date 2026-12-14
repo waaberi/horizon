@@ -89,9 +89,8 @@ impl Loading {
     /// the title is on the screen holds the title back by that build. Wait for
     /// one title frame first, unless a world is waiting to open.
     pub(super) fn ready_for_handoff(&self) -> bool {
-        // The browser's first present waits for the offline files. Even a
-        // direct launch must reach it before opening a world. Keep drawing
-        // until the initial model worker can be joined too.
+        // The browser needs a frame to reveal when offline files are ready,
+        // even on a direct launch. Keep drawing until the model worker is ready.
         #[cfg(target_os = "wasi")]
         if let Some(Ok(loaded)) = &self.loaded
             && (!self.shown
@@ -458,6 +457,10 @@ impl Loading {
             super::graphics_tuning::ready_at_title(&self.vanilla_root, &game.settings);
         }
         game.apply_settings();
+        // Initializing the renderer can overlap the offline download. The
+        // first game update, which consumes any pending world entry, cannot.
+        #[cfg(target_os = "wasi")]
+        horizon_threads::wasi_files::wait_for_resources();
         game.previous = Instant::now();
         // Minecraft.onGameLoadFinished: a start that made it this far is clean.
         game.settings.file.set(

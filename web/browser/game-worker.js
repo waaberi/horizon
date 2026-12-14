@@ -11,6 +11,7 @@ async function run({ module, memory, ids, port, pack, index, canvas, powerPrefer
   Error.stackTraceLimit = 48;
   const wasi = createWasi({
     memory, port, pack, index, args, env,
+    waitForResources: new WebAssembly.Suspending(() => prepared.promise),
     spawn(arg) {
       const tid = Atomics.add(ids, 0, 1) + 2;
       postMessage({ spawn: { tid, arg } });
@@ -47,9 +48,9 @@ async function run({ module, memory, ids, port, pack, index, canvas, powerPrefer
       current.catch(error => postMessage({ error: String(error) }));
       await (previous ?? current);
       if (!previous) {
-        // Don't enter a world behind the loading page while media is pending.
-        await prepared.promise;
-        postMessage({ frame: true });
+        // The window can finish building the renderer behind the loading
+        // page. A direct world launch also waits for these files in Rust.
+        prepared.promise.then(() => postMessage({ frame: true }));
       }
       previous = current;
     });

@@ -9,6 +9,15 @@ unsafe extern "C" {
     #[link_name = "download"]
     fn offer(fd: RawFd) -> i32;
     fn session_lock(fd: RawFd, probe: bool) -> i32;
+    #[link_name = "wait_for_resources"]
+    fn wait_for_downloads();
+}
+
+/// Finish the initial offline download before the game can open a world.
+pub fn wait_for_resources() {
+    // SAFETY: Called on the game worker. The host suspends this call without
+    // accessing guest memory and resumes it once all files are available.
+    unsafe { wait_for_downloads() }
 }
 
 fn result(code: i32) -> io::Result<()> {
