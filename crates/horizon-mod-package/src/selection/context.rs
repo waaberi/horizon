@@ -102,10 +102,7 @@ impl LaunchArguments {
             command
                 .get_envs()
                 .find(|(name, _)| *name == key)
-                .map_or_else(
-                    || env::var_os(key),
-                    |(_, value)| value.map(OsStr::to_owned),
-                )
+                .map_or_else(|| env::var_os(key), |(_, value)| value.map(OsStr::to_owned))
         };
         Self::from_os(command.get_args().map(OsStr::to_owned), cwd, lookup)
     }

@@ -75,7 +75,7 @@ fn prepared_texture_uploads_preserve_layer_order_and_settings() {
     assert_eq!(prepared.sprites.1, 3);
     assert_eq!(prepared.forcefield, mip_chain(&border, size, &[], 0, 1));
     let expected: Vec<_> = pixels
-        .chunks_exact(4 * 4 * 4)
+        .chunks_exact((size * size * 4) as usize)
         .enumerate()
         .flat_map(|(i, pixels)| mip_chain(pixels, size, &settings, i as u32, 1).0)
         .collect();
