@@ -1,0 +1,20 @@
+.launcher { overflow: auto; padding: 32px 0; }
+.launcher > div { margin: auto; width: min(90vw, 24rem); }
+.launcher section { text-align: left; border: 1px solid #2b2e39; border-radius: 16px; padding: 24px; background: #16181f; }
+.launcher h2 { margin: 0; font-size: 1.3rem; letter-spacing: -.03em; }
+.launcher p { line-height: 1.5; margin: 8px 0 20px; }
+#error { color: #ffb6a8; }
+.launcher label { display: block; margin-bottom: 16px; font-size: .875rem; font-weight: 550; }
+.launcher :is(input, button, .primary) { display: block; width: 100%; padding: 12px; font: inherit; color: inherit; border: 1px solid #393d4b; border-radius: 8px; }
+.launcher input { margin-top: 6px; background: #0d0e13; }
+.launcher :focus-visible { outline: 2px solid #b3a7ff; outline-offset: 3px; }
+.launcher :is(button, .primary) { text-align: center; font-weight: 600; font-size: .925rem; }
+.launcher .primary { background: #b1a2ff; border-color: transparent; color: #151020; text-decoration: none; }
+.launcher .primary:hover { background: #c1b6ff; }
+.launcher button:disabled { opacity: .65; cursor: wait; }
+#offline { display: inline-block; margin-top: 22px; font-size: .9rem; color: #c5c7d1; text-underline-offset: 4px; }
+#logout { margin-top: 10px; }
+.code { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px; margin: 16px 0; border-radius: 8px; background: #0d0e13; }
+.code output { flex: 1; text-align: center; font: 600 1.3rem ui-monospace, monospace; letter-spacing: .1em; user-select: all; overflow-wrap: anywhere; }
+.code #copy { width: auto; padding: 8px 12px; font-size: .85rem; }
+#waiting { text-align: center; font-size: .85rem; margin: 14px 0; }

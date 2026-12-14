@@ -1,6 +1,6 @@
 // A single descriptor table for the process. A File can cross thread boundaries
 // in Rust; cursors, renames and descriptors must refer to the same objects.
-const BADF = 8, EXIST = 20, FBIG = 22, INVAL = 28, ISDIR = 31, NOENT = 44,
+const BADF = 8, EXIST = 20, FBIG = 22, INVAL = 28, IO = 29, ISDIR = 31, NOENT = 44,
   NOTDIR = 54, NOTEMPTY = 55, ROFS = 69, NOTCAPABLE = 76;
 const CHARACTER = 2, DIRECTORY = 3, FILE = 4;
 const CREATE = 1, OPEN_DIR = 2, EXCLUSIVE = 4, TRUNCATE = 8;
@@ -42,27 +42,28 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     if (!parent.children.has(name)) create(parent, name, DIRECTORY, null, mtime);
   }
   for (const [name, bytes] of assets) {
-    install(resources, name.replace(/^(?:\/resources\/|\/)/, ''), bytes, 0n);
+    const file = install(resources, name.replace(/^(?:\/resources\/|\/)/, ''), bytes, 0n);
+    if (bytes.read) file.read = bytes.read;
   }
   for (const record of stored) {
     const { path, bytes, mtime, size } = record;
     const file = install(game, path, bytes, mtime);
     if (size > bytes?.length) {
       file.size = size;
-      file.stored = record;
+      file.read = () => readFile(record);
     }
   }
 
-  // Concurrent opens share one read. Resolve the path again after awaiting
-  // IndexedDB, since another thread can unlink or replace it in the meantime.
+  // Concurrent opens share one read. Resolve the path again afterwards
+  // since another thread can unlink or replace it in the meantime.
   function load(file) {
-    return file.loading ??= readFile(file.stored).then(bytes => {
+    return file.loading ??= file.read().then(bytes => {
       file.bytes = bytes;
-      file.stored = file.loading = null;
-    });
+      file.read = null;
+    }).finally(() => { file.loading = null; });
   }
   function loadTree(file, pending) {
-    if (file.stored) pending.push(load(file));
+    if (file.read) pending.push(load(file));
     if (file.children) for (const child of file.children.values()) loadTree(child, pending);
   }
 
@@ -311,7 +312,11 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
         save(file);
       } else if ((oflags & CREATE) && (oflags & EXCLUSIVE)) throw EXIST;
       if ((oflags & OPEN_DIR) && !file.children) throw NOTDIR;
-      if (file.stored) return load(file).then(() => invoke('path_open', [...arguments]));
+      if (file.read) return load(file).then(() => invoke('path_open', [...arguments]), error => {
+        // A missing optional asset can be retried on the next open.
+        if (file.bytes.read) return IO;
+        throw error;
+      });
       if ((rights & WRITE) || (oflags & TRUNCATE)) {
         if (file.children) throw ISDIR;
         writable(file);

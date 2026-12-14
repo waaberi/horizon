@@ -16,8 +16,15 @@ try {
     '-C', 'link-arg=--max-memory=4294967296', '-O',
     join(import.meta.dirname, 'wasi.rs'), '-o', guest,
   ], { stdio: 'inherit' });
+  const music = 'a'.repeat(64), unused = 'b'.repeat(64), retry = 'c'.repeat(64);
   const files = new Map([
-    ['/resources.json', ['application/json', JSON.stringify([['other', 3], ['test', 5]])]],
+    ['/resources.json', ['application/json', JSON.stringify([
+      ['other', 3], [music + '.bin', 7, [['hit.ogg', 3], ['music.ogg', 4]]],
+      ['test', 5], [unused + '.bin', 4, [['unused.ogg', 4]]],
+      [retry + '.bin', 4, [['retry.ogg', 4]]],
+    ])]],
+    [`/media/${music}.bin`, ['application/octet-stream', 'hitsong']],
+    [`/media/${retry}.bin`, ['application/octet-stream', 'sho']],
     ['/resources.bin', ['application/octet-stream', 'abcasse']],
     ['/guest.wasm', ['application/wasm', readFileSync(guest)]],
     ['/guest.js', ['text/javascript', `
@@ -40,12 +47,22 @@ try {
     `]],
   ]);
   await withBrowser(files, async page => {
+    const tracks = [];
+    page.on('request', request => {
+      if (request.url().includes('/media/')) tracks.push(new URL(request.url()).pathname);
+    });
+    page.on('response', response => {
+      if (response.url().endsWith(`/media/${retry}.bin`)) {
+        files.set(`/media/${retry}.bin`, ['application/octet-stream', 'full']);
+      }
+    });
     const run = mode => page.evaluate(async ({ mode, large }) => {
       const { startFileSystem } = await import('/wasi/index.js');
       const module = await WebAssembly.compileStreaming(fetch('/guest.wasm'));
       const memory = new WebAssembly.Memory({ initial: 64, maximum: 65536, shared: true });
       const downloads = [];
-      const options = { memory, database: 'wasi-fixture', onDownload: file => downloads.push(file) };
+      const options = { memory, multiplayer: mode === 'create', database: 'wasi-fixture',
+        onDownload: file => downloads.push(file) };
       const fs = await startFileSystem(options);
       const workers = [];
       try {
@@ -92,8 +109,12 @@ try {
     await assert.rejects(run('create'), /Incomplete resources/);
     files.set('/resources.bin', ['application/octet-stream', 'abcasset']);
     await run('create');
+    assert.deepEqual(tracks, [`/media/${music}.bin`, `/media/${retry}.bin`, `/media/${retry}.bin`]);
+    tracks.length = 0;
+    files.set(`/media/${unused}.bin`, ['application/octet-stream', 'more']);
     await page.reload();
     await run('rename');
+    assert.deepEqual(tracks.sort(), [`/media/${music}.bin`, `/media/${unused}.bin`, `/media/${retry}.bin`]);
     await page.reload();
     await run('resume');
   });

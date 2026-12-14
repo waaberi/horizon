@@ -17,11 +17,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "wasi")]
+pub mod browser;
 mod memory;
 pub use memory::Pipe;
 
 /// What a connection runs over.
 enum Stream {
+    #[cfg(target_os = "wasi")]
+    Browser(Arc<dyn browser::Socket>),
     Tcp(TcpStream),
     Memory(Pipe),
     /// Given up by [`Connection::detach`]: reads and writes fail.
@@ -33,6 +37,8 @@ fn detached() -> std::io::Error {
 impl Stream {
     fn try_clone(&self) -> std::io::Result<Self> {
         Ok(match self {
+            #[cfg(target_os = "wasi")]
+            Self::Browser(s) => Self::Browser(s.clone()),
             Self::Tcp(s) => Self::Tcp(s.try_clone()?),
             Self::Memory(p) => Self::Memory(p.try_clone()),
             Self::Detached => Self::Detached,
@@ -40,6 +46,11 @@ impl Stream {
     }
     fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
         match self {
+            #[cfg(target_os = "wasi")]
+            Self::Browser(s) => {
+                s.set_read_timeout(timeout);
+                Ok(())
+            }
             Self::Tcp(s) => s.set_read_timeout(timeout),
             Self::Memory(p) => {
                 *p.timeout.lock().unwrap() = timeout;
@@ -50,6 +61,8 @@ impl Stream {
     }
     fn shutdown(&self) {
         match self {
+            #[cfg(target_os = "wasi")]
+            Self::Browser(s) => s.shutdown(),
             Self::Tcp(s) => {
                 let _ = s.shutdown(Shutdown::Both);
             }
@@ -61,6 +74,8 @@ impl Stream {
 impl Read for Stream {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         match self {
+            #[cfg(target_os = "wasi")]
+            Self::Browser(s) => s.read(out),
             Self::Tcp(s) => s.read(out),
             Self::Memory(p) => p.read(out),
             Self::Detached => Err(detached()),
@@ -70,6 +85,8 @@ impl Read for Stream {
 impl Write for Stream {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         match self {
+            #[cfg(target_os = "wasi")]
+            Self::Browser(s) => s.write(data),
             Self::Tcp(s) => s.write(data),
             Self::Memory(p) => p.write(data),
             Self::Detached => Err(detached()),
@@ -77,6 +94,8 @@ impl Write for Stream {
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
+            #[cfg(target_os = "wasi")]
+            Self::Browser(_) => Ok(()),
             Self::Tcp(s) => s.flush(),
             Self::Memory(p) => p.flush(),
             Self::Detached => Err(detached()),
@@ -215,9 +234,18 @@ impl Connection {
         port: u16,
         timeout: Duration,
     ) -> Result<(Self, String, u16)> {
-        let resolved = crate::resolver::resolve(host, port)?;
-        let connection = Self::connect_addresses(host, resolved.addresses, timeout)?;
-        Ok((connection, resolved.host, resolved.port))
+        #[cfg(target_os = "wasi")]
+        {
+            // The bridge performs DNS. Keep the requested host for the handshake.
+            let c = Self::over(Stream::Browser(browser::open(host, port, timeout)?))?;
+            Ok((c, host.to_owned(), port))
+        }
+        #[cfg(not(target_os = "wasi"))]
+        {
+            let resolved = crate::resolver::resolve(host, port)?;
+            let connection = Self::connect_addresses(host, resolved.addresses, timeout)?;
+            Ok((connection, resolved.host, resolved.port))
+        }
     }
     /// Each address starts once the earlier ones fail or [`ATTEMPT_DELAY`] after the last
     /// start, alongside those still trying, and the first to connect wins: a dead address
@@ -376,6 +404,8 @@ impl Connection {
     pub fn detach(mut self) -> (Socket, ConnReader, ConnWriter) {
         self.writer.stream = Stream::Detached;
         let socket = match std::mem::replace(&mut self.reader.stream, Stream::Detached) {
+            #[cfg(target_os = "wasi")]
+            Stream::Browser(_) => unreachable!("only server sockets enter the native poller"),
             Stream::Tcp(s) => Socket::Tcp(s),
             Stream::Memory(p) => Socket::Memory(p),
             Stream::Detached => unreachable!("a connection is detached once, by value"),

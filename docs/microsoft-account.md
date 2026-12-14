@@ -66,8 +66,13 @@ All requests use HTTPS and JSON except the two OAuth calls (form-encoded):
    `SandboxId=RETAIL`, `RelyingParty=rp://api.minecraftservices.com/`. The `XErr` codes become
    messages: 2148916233 no Xbox profile yet, 2148916235 Xbox Live not available in the country,
    2148916236/2148916237 adult verification (South Korea), 2148916238 child account (needs a family).
-5. **Minecraft**: `POST https://api.minecraftservices.com/authentication/login_with_xbox`
-   (`identityToken = "XBL3.0 x=<uhs>;<XSTS token>"`). Result: the Minecraft access token (24 h).
+5. **Minecraft** uses `POST https://api.minecraftservices.com/launcher/login`
+   with `xtoken = "XBL3.0 x=<uhs>;<XSTS token>"` and `platform = "PC_LAUNCHER"`.
+   The older `/authentication/login_with_xbox` exchange takes the same ticket as
+   `identityToken` if the first exchange fails. On newer accounts that older route can
+   issue a token with no profile. The [shared implementation](../crates/horizon-protocol/src/minecraft_auth.rs)
+   gives the desktop launcher and the [browser bridge](browser.md#multiplayer) the
+   same exchange order and token lifetime rules.
 6. **Entitlements**: `GET https://api.minecraftservices.com/entitlements/mcstore`: the account must
    own `game_minecraft` or `product_minecraft` (Game Pass included), else "This account doesn't own
    Minecraft Java Edition".

@@ -1,11 +1,13 @@
-//! Horizon's single-player executable for a browser worker. No native mods or network host.
+//! Horizon's browser worker. The optional multiplayer bridge owns remote sockets.
 #[path = "../../audio/output.rs"]
 mod audio;
+mod network;
 
 use horizon_client::entry;
 use horizon_mod_package::{runtime::Runtime, selection::StartupPackages};
 
 fn main() {
+    horizon_protocol::connection::browser::install(network::open);
     horizon_client_render::audio::set_browser_output(audio::sample_rate(), audio::write);
     horizon_client_render::gfx::set_browser_instance(horizon_webgpu::instance);
     horizon_engine_slots::install_platform(horizon_engine_slots::Platform {

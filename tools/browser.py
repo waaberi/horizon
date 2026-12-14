@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
-"""Build and serve a private static copy of Horizon for local single-player."""
+"""Build and serve one private Horizon site with optional multiplayer."""
 
 import argparse
 import base64
-import http.server
+import filecmp
+import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
-import urllib.parse
 
 import browser_deps
 import lab
 
 ROOT = lab.ROOT
 SOURCE = ROOT / "web/browser"
-SITE = ROOT / ".local/browser"
+SITE = Path(os.environ.get("HORIZON_BROWSER_SITE") or ROOT / ".local/browser").resolve()
 TARGET = "wasm32-wasip1-threads"
+STARTUP = ("horizon.wasm", "resources.bin", "resources.json")
 
 
 def files(root):
@@ -42,32 +43,128 @@ def files(root):
                     yield item
 
 
+def replace_asset(source, destination):
+    # Unchanged builds keep their Last-Modified validators and compressed
+    # copies, even if only one optional language or sound group changed.
+    if destination.is_file() and filecmp.cmp(source, destination, shallow=False):
+        return
+    # Do not let ServeDir send a compressed copy from an older build.
+    for suffix in (".br", ".gz"):
+        Path(str(destination) + suffix).unlink(missing_ok=True)
+    source.replace(destination)
+
+
+def precompress():
+    # Compress once at build time, never in response to a player joining.
+    brotli = shutil.which("brotli")
+    main = [SITE / name for name in STARTUP]
+    for source in [*main, *(SITE / "media").glob("*.json")]:
+        if not source.is_file():
+            continue
+        dest = source.with_name(source.name + (".br" if brotli else ".gz"))
+        if dest.exists() and dest.stat().st_mtime_ns >= source.stat().st_mtime_ns:
+            continue
+        with tempfile.TemporaryDirectory(dir=SITE.parent) as temp:
+            staged = Path(temp) / dest.name
+            if brotli:
+                with staged.open("wb") as output:
+                    subprocess.run(
+                        [brotli, "-q", "4", "-c", source], stdout=output, check=True
+                    )
+            else:
+                with (
+                    source.open("rb") as src,
+                    gzip.open(staged, "wb", compresslevel=5) as out,
+                ):
+                    shutil.copyfileobj(src, out)
+            staged.replace(dest)
+        if source in main:
+            print(
+                f"Precompressed {source.name} to {dest.stat().st_size / 2**20:.1f} MiB"
+            )
+
+
+def optional_asset(name, size):
+    # Keep English, UI and common player sounds in the startup pack. The
+    # client lists other languages by metadata and decodes sounds on workers.
+    if name.startswith("assets/minecraft/lang/"):
+        return name.endswith(".json") and not name.endswith(
+            ("/en_us.json", "/deprecated.json")
+        )
+    return name.endswith(".ogg") and (
+        size >= 512 * 1024
+        or name.startswith(
+            (
+                "assets/minecraft/sounds/ambient/",
+                "assets/minecraft/sounds/block/",
+                "assets/minecraft/sounds/mob/",
+            )
+        )
+    )
+
+
+def media_pack(group):
+    # Adjacent sound variants share a download. A language or a large music
+    # track gets its own file. The digest allows independent HTTP caching.
+    data = b"".join(path.read_bytes() for path, _, _ in group)
+    extension = ".json" if group[0][0].suffix == ".json" else ".bin"
+    name = hashlib.sha256(data).hexdigest() + extension
+    dest = SITE / "media" / name
+    if not dest.is_file() or dest.stat().st_size != len(data):
+        with tempfile.TemporaryDirectory(dir=SITE.parent) as temp:
+            staged = Path(temp) / name
+            staged.write_bytes(data)
+            replace_asset(staged, dest)
+    return name, len(data), [(name, size) for _, name, size in group]
+
+
 def pack(root):
-    paths = list(files(root))
-    index = [(path.relative_to(root).as_posix(), path.stat().st_size) for path in paths]
+    paths, index = [], []
     binary = SITE / "resources.bin"
     manifest = SITE / "resources.json"
-    # The manifest is also the completion marker. Don't make a partial pack visible.
+    (SITE / "media").mkdir(exist_ok=True)
+    group, grouped = [], 0
+    for path in files(root):
+        size = path.stat().st_size
+        name = path.relative_to(root).as_posix()
+        if not optional_asset(name, size):
+            paths.append(path)
+            index.append((name, size))
+            continue
+        if group and (
+            grouped + size > 512 * 1024
+            or path.parent != group[0][0].parent
+            or path.suffix == ".json"
+        ):
+            index.append(media_pack(group))
+            group, grouped = [], 0
+        group.append((path, name, size))
+        grouped += size
+    if group:
+        index.append(media_pack(group))
+    # The manifest is the completion marker. Don't expose a partial pack.
     encoded = json.dumps(index, separators=(",", ":"))
     if (
         manifest.exists()
         and binary.exists()
-        and binary.stat().st_size == sum(size for _, size in index)
+        and binary.stat().st_size == sum(row[1] for row in index if len(row) == 2)
         and binary.stat().st_mtime_ns >= max(p.stat().st_mtime_ns for p in paths)
         and manifest.read_text() == encoded
     ):
         return
-    with tempfile.NamedTemporaryFile(dir=SITE.parent, delete=False) as tmp:
-        try:
+    with tempfile.TemporaryDirectory(dir=SITE.parent) as temp:
+        staged = Path(temp) / binary.name
+        with staged.open("wb") as out:
             for path in paths:
                 with path.open("rb") as src:
-                    shutil.copyfileobj(src, tmp)
-            tmp.close()
-            Path(tmp.name).replace(binary)
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
-    manifest.write_text(encoded)
-    print(f"Packed {len(paths):,} resources ({binary.stat().st_size / 2**20:.1f} MiB)")
+                    shutil.copyfileobj(src, out)
+        replace_asset(staged, binary)
+        staged = Path(temp) / manifest.name
+        staged.write_text(encoded)
+        replace_asset(staged, manifest)
+    print(
+        f"Packed {len(paths):,} resources ({binary.stat().st_size / 2**20:.1f} MiB), {len(index) - len(paths)} optional downloads"
+    )
 
 
 def cargo(release):
@@ -116,13 +213,14 @@ def install(wasm):
             if source.is_file():
                 dest = SITE / source.relative_to(staging)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                source.replace(dest)
+                replace_asset(source, dest)
 
 
 def bundle(staging, wasm):
     # Chrome reloads the favicon when a game's title changes. Keep the
     # project's mark inline so that even that request stays offline.
     icon = (ROOT / "docs/media/brand/web/favicon.svg").read_bytes()
+    (staging / "mark.svg").write_bytes(icon)
     template = (SOURCE / "index.html").read_text()
     (staging / "index.html").write_text(
         template.replace(
@@ -131,6 +229,9 @@ def bundle(staging, wasm):
         )
     )
     for name in [
+        "launcher.html",
+        "launcher.js",
+        "launcher.css",
         "styles.css",
         "main.js",
         "wasi",
@@ -161,36 +262,26 @@ def bundle(staging, wasm):
         shutil.copyfile(wasm, staging / "horizon.wasm")
 
 
-class Static(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(SITE), **kwargs)
-
-    def end_headers(self):
-        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-        self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
-        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Cache-Control", "private, no-cache")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'self'; img-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; "
-            "worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'",
-        )
-        super().end_headers()
-
-    def send_head(self):
-        port = self.server.server_port
-        if self.headers.get("Host") not in {f"localhost:{port}", f"127.0.0.1:{port}"}:
-            return self.send_error(403)
-        path = Path(
-            self.translate_path(urllib.parse.urlsplit(self.path).path)
-        ).resolve()
-        if not path.is_relative_to(SITE) or (path != SITE and not path.is_file()):
-            return self.send_error(404)
-        return super().send_head()
-
-    def list_directory(self, path):
-        return self.send_error(404)
+def serve(args):
+    host = os.environ.get("HORIZON_BROWSER_HOST")
+    command = (
+        [host]
+        if host
+        else [
+            "cargo",
+            "run",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            str(SOURCE / "host/Cargo.toml"),
+            "--",
+        ]
+    )
+    command.extend(["--port", str(args.port)])
+    if args.bridge_port is not None:
+        command.extend(["--bridge-port", str(args.bridge_port)])
+    os.environ["HORIZON_BROWSER_SITE"] = str(SITE)
+    os.execvp(command[0], command)
 
 
 def main():
@@ -202,9 +293,19 @@ def main():
         default="run",
     )
     parser.add_argument("--port", default=3000, type=int)
+    parser.add_argument(
+        "--bridge-port",
+        type=int,
+        help="enable the launcher and route multiplayer to this loopback port",
+    )
     parser.add_argument("--resources", type=Path, default=lab.RESOURCES)
     parser.add_argument("--wasm", type=Path, help="install an existing WASI build")
     parser.add_argument("--release", action="store_true")
+    parser.add_argument(
+        "--precompress",
+        action="store_true",
+        help="precompress the static game files",
+    )
     args = parser.parse_args()
     SITE.mkdir(parents=True, exist_ok=True)
     if args.command in ("pack", "build", "run"):
@@ -213,20 +314,10 @@ def main():
         install(
             args.wasm or (cargo(args.release) if args.command != "install" else None)
         )
+    if args.precompress or (args.release and args.command in ("build", "run")):
+        precompress()
     if args.command in ("serve", "run"):
-        for name in ["index.html", "resources.bin", "resources.json", "horizon.wasm"]:
-            if not (SITE / name).is_file():
-                sys.exit(f"Missing {name}. Run python3 tools/browser.py build first.")
-        with http.server.ThreadingHTTPServer(
-            ("127.0.0.1", args.port), Static
-        ) as server:
-            print(
-                f"Horizon ready at http://localhost:{server.server_port}/", flush=True
-            )
-            try:
-                server.serve_forever()
-            except KeyboardInterrupt:
-                pass
+        serve(args)
 
 
 if __name__ == "__main__":

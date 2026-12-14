@@ -3,7 +3,7 @@
 import { mount } from './files.js';
 import { readAssets } from './resources.js';
 
-let invoke, db, releaseLock, timer, pending;
+let invoke, sockets, db, releaseLock, timer, pending;
 let dirty = new Map();
 // A region commits sectors first, then its header. Keep short files inline
 // and store the tail in pages, so neither sync copies an entire large region.
@@ -128,11 +128,14 @@ function connect(port) {
     const [op, ...args] = data;
     let result;
     try {
-      result = invoke(op, args);
+      result = op === 'net' ? (sockets?.(...args) ?? -3) : invoke(op, args);
       if (result instanceof Promise) result = await result;
     } catch (error) {
-      result = error.name === 'QuotaExceededError' ? 51 : 29; // NOSPC, IO
-      postMessage({ error: op + ': ' + describe(error) });
+      if (op === 'net') result = -3;
+      else {
+        result = error.name === 'QuotaExceededError' ? 51 : 29; // NOSPC, IO
+        postMessage({ error: op + ': ' + describe(error) });
+      }
     }
     Atomics.store(reply, 0, result);
     Atomics.notify(reply, 0);
@@ -144,8 +147,9 @@ self.onmessage = async ({ data }) => {
   try {
     if (op === 'connect') return connect(data.port);
     if (op === 'mount') {
+      if (data.multiplayer) sockets = (await import('./network.js')).network(data.memory);
       const stored = await open(data.database);
-      const assets = await readAssets(progress => postMessage({ progress }));
+      const assets = await readAssets(progress => postMessage({ progress }), data.multiplayer);
       invoke = mount({
         memory: data.memory, assets, stored, readFile, changed, flush,
         download: file => postMessage({ file }),
