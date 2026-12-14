@@ -4,8 +4,6 @@ use horizon_perf_format::v1::{Build, GameRules, HorizonOptions, Machine, Setting
 
 use std::sync::OnceLock;
 
-use super::WorldCounts;
-
 /// The disk the game runs from, where its worlds are saved: used and total MiB.
 #[cfg(not(target_os = "wasi"))]
 pub(super) fn disk_mb() -> Option<(u64, u64)> {
@@ -21,14 +19,34 @@ pub(super) fn disk_mb() -> Option<(u64, u64)> {
     None
 }
 
+// A browser reports static target metadata, with no OS counters to sample.
+const HOST_PROBES: bool = !cfg!(target_os = "wasi");
+
 /// Reads the process and the machine for the health gauges; the CPU figures are rates since the last read.
 #[derive(Default)]
 pub(super) struct SystemProbe {
     last: Option<(f64, f64, Option<(u64, u64)>)>,
+    background: Option<BackgroundProbe>,
 }
 
 impl SystemProbe {
-    pub(super) fn read(&mut self, t: f64, counts: WorldCounts) -> Gauges {
+    pub(super) fn sample(&mut self, t: f64, background: bool, due: bool) -> Option<Gauges> {
+        // Keep world counts and frame timings at the usual cadence.
+        if !HOST_PROBES {
+            return due.then(Gauges::default);
+        }
+        if !background {
+            return due.then(|| self.read(t));
+        }
+        let first = self.background.is_none();
+        let probe = self.background.get_or_insert_with(BackgroundProbe::spawn);
+        if first || due {
+            probe.request(t);
+        }
+        due.then(|| probe.latest())
+    }
+
+    fn read(&mut self, t: f64) -> Gauges {
         let pid = horizon_core::process_id();
         let cpu_s = horizon_bench::cpu_seconds(pid);
         let stat = std::fs::read_to_string("/proc/stat")
@@ -37,9 +55,6 @@ impl SystemProbe {
         let threads = horizon_threads::available_parallelism().map_or(1, |n| n.get()) as f64;
         let mut g = Gauges {
             rss_mb: horizon_bench::rss_bytes(pid).map_or(0.0, |b| (b >> 20) as f32),
-            players: counts.players,
-            chunks: counts.chunks,
-            entities: counts.entities,
             ..Gauges::default()
         };
         if let Some((used, swap)) = std::fs::read_to_string("/proc/meminfo")
@@ -68,14 +83,14 @@ impl SystemProbe {
 }
 
 /// A `SystemProbe` on a thread of its own, for the sides whose frame must not wait on the probes (macOS runs `ps`).
-pub(super) struct BackgroundProbe {
-    requests: std::sync::mpsc::Sender<(f64, WorldCounts)>,
+struct BackgroundProbe {
+    requests: std::sync::mpsc::Sender<f64>,
     latest: std::sync::Arc<std::sync::Mutex<Gauges>>,
 }
 
 impl BackgroundProbe {
-    pub(super) fn spawn() -> Self {
-        let (requests, wanted) = std::sync::mpsc::channel::<(f64, WorldCounts)>();
+    fn spawn() -> Self {
+        let (requests, wanted) = std::sync::mpsc::channel();
         let latest = std::sync::Arc::new(std::sync::Mutex::new(Gauges::default()));
         let shared = std::sync::Arc::clone(&latest);
         let worker = std::thread::Builder::new()
@@ -83,8 +98,8 @@ impl BackgroundProbe {
             .spawn(move || {
                 super::profiler_thread();
                 let mut probe = SystemProbe::default();
-                for (t, counts) in wanted {
-                    let gauges = probe.read(t, counts);
+                for t in wanted {
+                    let gauges = probe.read(t);
                     *shared.lock().unwrap_or_else(|e| e.into_inner()) = gauges;
                 }
             });
@@ -95,11 +110,11 @@ impl BackgroundProbe {
     }
 
     /// Asks for a reading at `t`; the answer shows in [`BackgroundProbe::latest`] a moment later.
-    pub(super) fn request(&self, t: f64, counts: WorldCounts) {
-        let _ = self.requests.send((t, counts));
+    fn request(&self, t: f64) {
+        let _ = self.requests.send(t);
     }
 
-    pub(super) fn latest(&self) -> Gauges {
+    fn latest(&self) -> Gauges {
         *self.latest.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -150,11 +165,13 @@ pub(super) fn parse_cgroup_memory(text: &str) -> Option<u64> {
 
 static HARDWARE: OnceLock<horizon_bench::Hardware> = OnceLock::new();
 
-/// Describes the hardware on a thread of its own: the probes run commands, which the tick must not wait for.
+/// Keep OS queries and commands off the tick thread.
 pub fn warm_hardware() {
-    std::thread::spawn(|| {
-        HARDWARE.get_or_init(horizon_bench::Hardware::detect);
-    });
+    if HOST_PROBES {
+        std::thread::spawn(hardware_now);
+    } else {
+        hardware_now();
+    }
 }
 
 /// The hardware, described now if nothing has yet: the probes run commands, so not on a tick.

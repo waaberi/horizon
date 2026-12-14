@@ -8,8 +8,8 @@ use horizon_perf_format::v1::{
     StopReason, ThreadSelection, Trigger, Unit, Warning, WarningCode,
 };
 use horizon_perf_format::{
-    CounterReporter, Field, FieldSender, Gauges, HealthRecorder, Interner, SlowRecord, SlowRing,
-    SlowSpan, WriterThread, counter_registry,
+    CounterReporter, Field, FieldSender, HealthRecorder, Interner, SlowRecord, SlowRing, SlowSpan,
+    WriterThread, counter_registry,
 };
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ pub mod world;
 pub use samples::MAX_WINDOW_S;
 use samples::{Sampling, Stopped};
 use spans::{SpanRecorder, Tick};
-use system::{BackgroundProbe, SystemProbe};
+use system::SystemProbe;
 pub use system::{
     build, game_rules, hardware, hardware_now, horizon_options, machine, settings, warm_hardware,
 };
@@ -198,7 +198,6 @@ pub struct ServerPerf {
     ticks: u64,
     gauges_at: f64,
     system: SystemProbe,
-    background: Option<BackgroundProbe>,
     frame_medians: (Option<f32>, Option<f32>),
     session: Option<Session>,
     ending: Vec<Ending>,
@@ -219,7 +218,6 @@ impl ServerPerf {
             ticks: 0,
             gauges_at: start,
             system: SystemProbe::default(),
-            background: None,
             frame_medians: (None, None),
             session: None,
             ending: Vec::new(),
@@ -262,28 +260,13 @@ impl ServerPerf {
         world: impl FnOnce() -> WorldCounts,
         wire: impl FnOnce() -> Wire,
     ) {
-        let first_background = self.role.background_probe && self.background.is_none();
         let due = self.gauges_due(t);
-        let counts = (first_background || due).then(world);
-        if let (true, Some(counts)) = (first_background, counts) {
-            let probe = BackgroundProbe::spawn();
-            probe.request(t, counts);
-            self.background = Some(probe);
-        }
-        if let (true, Some(counts)) = (due, counts) {
+        if let Some(mut g) = self.system.sample(t, self.role.background_probe, due) {
             self.gauges_at = t;
-            let mut g = match &self.background {
-                Some(probe) => {
-                    probe.request(t, counts);
-                    Gauges {
-                        players: counts.players,
-                        chunks: counts.chunks,
-                        entities: counts.entities,
-                        ..probe.latest()
-                    }
-                }
-                None => self.system.read(t, counts),
-            };
+            let counts = world();
+            g.players = counts.players;
+            g.chunks = counts.chunks;
+            g.entities = counts.entities;
             (g.frame_cpu_ms_p50, g.frame_gpu_ms_p50) = self.frame_medians;
             self.health.set_gauges(g);
             if let Some(session) = &mut self.session {
