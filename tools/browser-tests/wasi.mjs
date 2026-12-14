@@ -59,6 +59,25 @@ try {
     `]],
   ]);
   await withBrowser(files, async page => {
+    // The writer can shut down a shared socket between two reads of the
+    // server's final message. The reader still owns the unread bytes.
+    await page.routeWebSocket('**/socket?*', socket => {
+      socket.send(Buffer.from('bye'));
+      socket.close();
+    });
+    assert.equal(await page.evaluate(async () => {
+      const { network } = await import('/wasi/network.js');
+      const memory = new WebAssembly.Memory({ initial: 1 });
+      const net = network(memory);
+      const id = await net('connect', 0, 0, 25565, 5000);
+      if (await net('receive', id, 0, 1, 5000) !== 1) throw Error('Missing first byte');
+      net('shutdown', id);
+      if (net('send', id, 0, 1) >= 0) throw Error('Write after shutdown');
+      const count = await net('receive', id, 1, 8, 5000);
+      if (await net('receive', id, 9, 1, 5000) !== 0) throw Error('Missing EOF');
+      net('close', id);
+      return new TextDecoder().decode(new Uint8Array(memory.buffer, 0, 1 + count));
+    }), 'bye');
     // The 4 MiB optional group and a 3 MiB write fit separately. The
     // large run needs room for its own 20 MiB region exercise instead.
     if (!large) {

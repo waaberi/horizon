@@ -18,6 +18,7 @@ unsafe extern "C" {
     fn pack_open(url: *const u8, len: usize, timeout: u32, size: *mut i32) -> i32;
     fn receive(id: i32, buf: *mut u8, len: usize, timeout: u32) -> i32;
     fn send(id: i32, buf: *const u8, len: usize) -> i32;
+    fn shutdown(id: i32);
     fn close(id: i32);
 }
 
@@ -84,7 +85,8 @@ impl Socket for Handle {
 
     fn shutdown(&self) {
         // SAFETY: all clones share the handle until the last one drops.
-        unsafe { close(self.id) }
+        // A writer can stop the transport while the reader drains a disconnect.
+        unsafe { shutdown(self.id) }
     }
 
     fn read(&self, out: &mut [u8]) -> io::Result<usize> {

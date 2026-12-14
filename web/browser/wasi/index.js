@@ -233,6 +233,7 @@ export function createWasi({
       pack_open: (...args) => call('net', 'pack_open', ...args),
       receive: (...args) => call('net', 'receive', ...args),
       send: (...args) => call('net', 'send', ...args),
+      shutdown: id => call('net', 'shutdown', id),
       close: id => call('net', 'close', id),
     },
     horizon_files: {

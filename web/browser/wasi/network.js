@@ -60,7 +60,6 @@ export function network(memory) {
         return count;
       },
       close() {
-        sockets.delete(id);
         abort.abort();
         return 0;
       },
@@ -99,9 +98,11 @@ export function network(memory) {
       size -= n;
       return n;
     }
-    function close() {
+    // A failed write shuts down the shared transport. Only dropping the
+    // last Rust handle can discard bytes queued for its reader.
+    function shutdown() {
+      if (ended) return 0;
       ended = true;
-      sockets.delete(id);
       pending?.(0);
       ws.close();
       return 0;
@@ -119,23 +120,23 @@ export function network(memory) {
       });
     }
     function send(src, len) {
-      if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount + len > MAX_BUFFER) {
-        close();
+      if (ended || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount + len > MAX_BUFFER) {
+        shutdown();
         return FAILED;
       }
       ws.send(new Uint8Array(memory.buffer, src >>> 0, len).slice());
       return len;
     }
     return new Promise(resolve => {
-      const timer = setTimeout(() => { resolve(TIMED_OUT); close(); }, timeout);
+      const timer = setTimeout(() => { resolve(TIMED_OUT); shutdown(); }, timeout);
       ws.onopen = () => {
         clearTimeout(timer);
         if (ended) return ws.close();
-        sockets.set(id, { receive, send, close });
+        sockets.set(id, { receive, send, shutdown, close: shutdown });
         resolve(id);
       };
       ws.onmessage = ({ data }) => {
-        if (ended || !(data instanceof ArrayBuffer) || size + data.byteLength > MAX_BUFFER) return close();
+        if (ended || !(data instanceof ArrayBuffer) || size + data.byteLength > MAX_BUFFER) return shutdown();
         if (!data.byteLength) return;
         chunks.push(new Uint8Array(data));
         size += data.byteLength;
@@ -145,8 +146,6 @@ export function network(memory) {
         clearTimeout(timer);
         ended = true;
         pending?.(0);
-        // Keep already received bytes (including a disconnect reason) until
-        // the reader drains them and Rust drops the last handle.
         resolve(FAILED);
       };
     });
@@ -154,8 +153,10 @@ export function network(memory) {
   return (op, ...args) => {
     if (op === 'connect') return connect(...args);
     if (op === 'pack_open') return pack(...args);
-    const socket = sockets.get(args.shift());
+    const id = args.shift();
+    const socket = sockets.get(id);
     if (!socket) return op === 'close' ? 0 : FAILED;
+    if (op === 'close') sockets.delete(id);
     return socket[op](...args);
   };
 }
