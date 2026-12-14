@@ -162,13 +162,7 @@ pub fn namespaces(data: &Path) -> Vec<String> {
         .filter(|e| e.path().is_dir())
         .filter_map(|e| e.file_name().to_str().map(str::to_owned))
         .collect();
-    if let Some(files) = horizon_core::prepared_files::files_under(data) {
-        out.extend(
-            files
-                .iter()
-                .filter_map(|f| Some(f.split_once('/')?.0.to_owned())),
-        );
-    }
+    out.extend(horizon_core::prepared_files::subfolders(data));
     out.sort();
     out.dedup();
     out

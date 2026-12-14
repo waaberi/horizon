@@ -137,9 +137,12 @@ impl PreparedFiles {
         let names = self.with_prefix(&format!("{dir}/")).collect::<Vec<_>>();
         (!names.is_empty()).then_some(names)
     }
-    fn with_prefix<'a>(&'a self, prefix: &str) -> impl Iterator<Item = &'a str> {
+    fn at_or_after(&self, prefix: &str) -> &[Entry] {
         let start = self.entries.partition_point(|e| self.name(e) < prefix);
-        self.entries[start..]
+        &self.entries[start..]
+    }
+    fn with_prefix<'a>(&'a self, prefix: &str) -> impl Iterator<Item = &'a str> {
+        self.at_or_after(prefix)
             .iter()
             .map(|e| self.name(e))
             .take_while(move |n| n.starts_with(prefix))
@@ -307,13 +310,39 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 /// data file holds `dir` (walk the folder).
 pub fn files_under(dir: &Path) -> Option<Vec<String>> {
     let (files, rel) = find(dir)?;
-    let names = files.list(&rel).unwrap_or_default();
+    let prefix = format!("{rel}/");
     Some(
-        names
-            .into_iter()
-            .map(|name| name[rel.len() + 1..].to_owned())
+        files
+            .with_prefix(&prefix)
+            .map(|name| name[prefix.len()..].to_owned())
             .collect(),
     )
+}
+
+/// Direct subfolders contributed by the prepared file, to merge with the
+/// folders on disk. Skip each subtree in the sorted index: a single namespace
+/// can contain thousands of files.
+pub fn subfolders(dir: &Path) -> Vec<String> {
+    let Some((files, rel)) = find(dir) else {
+        return Vec::new();
+    };
+    let prefix = format!("{rel}/");
+    let mut entries = files.at_or_after(&prefix);
+    let mut folders = Vec::new();
+    while let Some((first, rest)) = entries.split_first() {
+        let name = files.name(first);
+        let Some(relative) = name.strip_prefix(&prefix) else {
+            break;
+        };
+        entries = rest;
+        if let Some((folder, _)) = relative.split_once('/') {
+            folders.push(folder.to_owned());
+            let subtree = &name[..prefix.len() + folder.len() + 1];
+            let end = rest.partition_point(|e| files.name(e).starts_with(subtree));
+            entries = &rest[end..];
+        }
+    }
+    folders
 }
 
 /// At most the first `max` bytes of `path`, from where [`read`] takes them:
@@ -758,6 +787,24 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(files_under(&root.join("worldgen")), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn subfolders_skip_loose_files_and_keep_adjacent_namespaces() {
+        let root = root("folders");
+        let data = root.join("data");
+        fs::write(data.join("pack.json"), b"{}").unwrap();
+        for name in ["mine", "mine-extra", "mod"] {
+            let dir = data.join(name).join("recipe");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("item.json"), b"{}").unwrap();
+        }
+        write(&root).unwrap();
+        fs::remove_dir_all(&data).unwrap();
+        let mut names = subfolders(&data);
+        names.sort();
+        assert_eq!(names, ["mine", "mine-extra", "minecraft", "mod"]);
         let _ = fs::remove_dir_all(&root);
     }
 

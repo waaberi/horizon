@@ -641,13 +641,7 @@ fn json_ids_of_every_namespace(root: &Path, kind: &str) -> Vec<String> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     // A prepared root's namespaces live in its data file, not on the disk.
-    if let Some(files) = horizon_core::prepared_files::files_under(&data) {
-        namespaces.extend(
-            files
-                .iter()
-                .filter_map(|f| Some(f.split_once('/')?.0.to_owned())),
-        );
-    }
+    namespaces.extend(horizon_core::prepared_files::subfolders(&data));
     let mut out: Vec<String> = namespaces
         .iter()
         .flat_map(|ns| ids_in(&data.join(ns).join(kind), "json", ns))
