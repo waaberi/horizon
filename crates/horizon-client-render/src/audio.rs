@@ -3071,6 +3071,8 @@ impl Audio {
         if !self.backend.mod_pcm.is_empty() {
             self.forget_mod_pcm();
         }
+        #[cfg(all(target_os = "wasi", not(feature = "audio")))]
+        self.poll_browser_output();
         #[cfg(feature = "audio")]
         if self.backend.owner == 0 {
             // A splitscreen share leaves the output to the first player's. Lock the mixer

@@ -3,17 +3,18 @@
 use super::{Mixer, Result, mix};
 use std::sync::{
     Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use std::thread::{Builder, JoinHandle};
 
 type Write = fn(&[f32], &AtomicBool) -> bool;
-static OUTPUT: OnceLock<(u32, Write)> = OnceLock::new();
+// Every listener shares one worklet. A zero rate means it is unavailable.
+static OUTPUT: OnceLock<(AtomicU32, Write)> = OnceLock::new();
 
 /// The browser executable provides the output rate and a bounded stereo queue.
 pub fn set_browser_output(rate: u32, write: Write) {
     OUTPUT
-        .set((rate, write))
+        .set((AtomicU32::new(rate), write))
         .expect("one browser output per game");
 }
 
@@ -24,7 +25,8 @@ pub(super) struct Stream {
 
 impl Stream {
     pub(super) fn open(mixer: Arc<Mutex<Mixer>>) -> Result<Self> {
-        let &(rate, write) = OUTPUT.get().ok_or("missing browser audio backend")?;
+        let (output_rate, write) = OUTPUT.get().ok_or("missing browser audio backend")?;
+        let rate = output_rate.load(Ordering::Relaxed);
         if rate == 0 {
             return Err("browser audio output unavailable".into());
         }
@@ -41,6 +43,11 @@ impl Stream {
                     break;
                 }
             }
+            // A suspended context waits in write. Retiring a stream keeps the
+            // worklet available, but a failed output cannot be opened again.
+            if !stop.load(Ordering::Relaxed) {
+                output_rate.store(0, Ordering::Relaxed);
+            }
         })?;
         log::info!("Horizon: audio output AudioWorklet ({rate} Hz, 2 channels, f32)");
         Ok(Self {
@@ -55,6 +62,22 @@ impl Drop for Stream {
         self.stopped.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+impl super::Audio {
+    pub(super) fn poll_browser_output(&mut self) {
+        if self.backend.live
+            && OUTPUT
+                .get()
+                .is_some_and(|(rate, _)| rate.load(Ordering::Relaxed) == 0)
+        {
+            self._stream = None;
+            self.stop_all();
+            self.backend.decoder = None;
+            self.backend.live = false;
+            self.engine.loaded = false;
         }
     }
 }

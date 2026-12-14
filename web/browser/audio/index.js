@@ -13,32 +13,35 @@ export async function createAudio() {
       numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
       processorOptions: shared,
     });
-    output.onprocessorerror = event => {
+    const lifetime = new AbortController();
+    const { signal } = lifetime;
+    const close = async () => {
+      if (signal.aborted) return;
+      lifetime.abort();
       ring.close();
-      console.error('Horizon audio worklet stopped', event);
+      output.disconnect();
+      if (context.state !== 'closed') await context.close();
     };
+    output.onprocessorerror = event => {
+      console.error('Horizon audio worklet stopped', event);
+      close().catch(error => console.warn('Horizon could not close browser audio', error));
+    };
+    context.addEventListener('statechange', () => {
+      if (context.state === 'closed') close();
+    }, { signal });
     output.connect(context.destination);
     // Autoplay may suspend a new context until the first real input. Do
     // not wait for that permission or consume the player's first action.
-    const input = new AbortController();
     const resume = () => {
       if (context.state !== 'running' && context.state !== 'closed') {
         context.resume().catch(() => {}); // Retry on the next gesture.
       }
     };
     for (const type of ['pointerdown', 'keydown', 'click']) {
-      window.addEventListener(type, resume, { signal: input.signal, capture: true });
+      window.addEventListener(type, resume, { signal, capture: true });
     }
     resume();
-    return {
-      shared,
-      async close() {
-        input.abort();
-        ring.close();
-        output.disconnect();
-        if (context.state !== 'closed') await context.close();
-      },
-    };
+    return { shared, close };
   } catch (error) {
     await context?.close().catch(() => {});
     console.warn('Horizon could not open browser audio', error);

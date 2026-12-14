@@ -87,11 +87,23 @@ try {
       }
     }
     // A live consumer must wake the blocked producer. Chromium is muted.
+    let context;
+    window.AudioContext = class extends AudioContext {
+      constructor(...args) { super(...args); context = this; }
+    };
     const audio = await createAudio();
     try {
       if (!audio.shared) throw Error('Could not start Web Audio');
+      await context.suspend();
+      window.dispatchEvent(new KeyboardEvent('keydown'));
       await write(audio.shared);
       await write(audio.shared);
+      const closed = new Promise(resolve => context.addEventListener('statechange', resolve, {once:true}));
+      await context.close();
+      await closed;
+      if (new StereoRing(audio.shared.buffer).write(new Float32Array(2)) !== -1) {
+        throw Error('Closed audio context still accepts samples');
+      }
     } finally { await audio.close(); }
   }));
   console.log('Browser WASI stereo output, buffer wrap, underrun and live AudioWorklet passed');
