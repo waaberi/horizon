@@ -106,6 +106,11 @@ unsafe impl GlobalAlloc for WasiAllocator {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if let Some(ptr) = cached(layout, Bin::pop) {
+            // SAFETY: the cached block covers the layout and now belongs to us.
+            unsafe { ptr.as_ptr().write_bytes(0, layout.size()) };
+            return ptr.as_ptr();
+        }
         // SAFETY: ask libc for a zeroed block of the same layout as alloc.
         unsafe { System.alloc_zeroed(backing(layout)) }
     }

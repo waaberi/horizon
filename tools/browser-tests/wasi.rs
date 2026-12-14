@@ -86,6 +86,9 @@ fn worker_allocations() {
         bytes.truncate(i + 1);
         bytes.shrink_to_fit();
         assert!(bytes.iter().all(|&b| b == (i + 1) as u8));
+        drop(bytes);
+        let zeros = vec![0u8; i + 1];
+        assert!(zeros.iter().all(|&b| b == 0));
     }
 }
 
