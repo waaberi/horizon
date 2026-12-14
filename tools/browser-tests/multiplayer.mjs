@@ -125,7 +125,7 @@ async function setupProxy(port = 0) {
 
 // Wait for a rendered, enabled game button: light label over the grey
 // vanilla button texture. The first presented frame is the loading screen.
-async function button(page, x, y) {
+async function waitForButton(page, x, y) {
   await page.waitForFunction(([x, y]) => {
     const canvas = document.querySelector('#game');
     if (!canvas || document.querySelector('#reload')?.hidden === false) return true;
@@ -142,10 +142,32 @@ async function button(page, x, y) {
     return gray > 2600 && white > 100;
   }, [x, y], { timeout: 90000, polling: 150 });
   assert.equal(await page.locator('#reload').isVisible(), false, await page.locator('#status').textContent());
+}
+
+async function button(page, x, y) {
+  await waitForButton(page, x, y);
   await page.mouse.click(x, y);
 }
 
+const problems = [];
 async function joinGame(page, origin, name, port) {
+  const problem = message => problems.push(`${name}: ${message}`);
+  page.on('pageerror', error => problem(error.message));
+  page.on('crash', () => problem('Renderer crashed'));
+  page.on('console', m => {
+    if (m.type() === 'error') problem(m.text());
+    if (process.env.DEBUG_BRIDGE) console.log(m.type(), m.text().slice(0, 300));
+  });
+  if (process.env.DEBUG_BRIDGE) page.on('websocket', ws => {
+    console.log('opened', ws.url());
+    ws.on('close', () => console.log('socket closed'));
+  });
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (gameLink && (url.search.includes('launch=') || url.hash)) problem('Game link leaked');
+    if (online && url.origin === new URL(env.HORIZON_API_DISCOVERY).origin) return;
+    if (url.origin !== origin && url.protocol !== 'blob:') problem(request.url());
+  });
   await page.goto(origin + gameLink);
   if (online) {
     if (!gameLink) await page.getByRole('button', { name: 'Sign in with Microsoft' }).click();
@@ -180,16 +202,18 @@ async function joinGame(page, origin, name, port) {
   await button(page, 640, 425); // Multiplayer.
   await button(page, 400, 564); // Proceed through the online warning.
   await button(page, 943, 593); // Add Server.
-  await page.mouse.click(534, 225);
-  await page.keyboard.press('Control+a');
-  await page.keyboard.type('Horizon test', {delay: 25});
-  await page.mouse.click(436, 348);
-  await page.keyboard.type('127.0.0.1:' + port, {delay: 25});
-  const ping = page.waitForEvent('websocket', {
-    predicate: socket => new URL(socket.url()).searchParams.get('port') === String(port),
-  });
-  await button(page, 640, 555); // Done saves servers.dat and schedules a status ping.
-  await ping;
+  // The edit screen opens with the address focused. Its pack button is
+  // visible before Done becomes enabled, even on a slow second client.
+  await waitForButton(page, 640, 426);
+  await page.keyboard.type('127.0.0.1:' + port);
+  // Done saves servers.dat and schedules a status ping.
+  await Promise.all([
+    page.waitForEvent('websocket', {
+      predicate: socket => new URL(socket.url()).searchParams.get('port') === String(port),
+      timeout: 90000,
+    }),
+    button(page, 640, 555),
+  ]);
   await page.mouse.click(490, 150);
   await button(page, 325, 593); // Join Server.
   console.log('Added and joined a server from the in-game Multiplayer screen.');
@@ -257,34 +281,19 @@ try {
     }
   });
   const page = await context.newPage();
-  const problems = [];
-  page.on('pageerror', error => problems.push(error.message));
-  page.on('console', m => {
-    if (m.type() === 'error') problems.push(m.text());
-    if (process.env.DEBUG_BRIDGE) console.log(m.type(), m.text().slice(0, 300));
-  });
-  if (process.env.DEBUG_BRIDGE) page.on('websocket', ws => {
-    console.log('opened', ws.url());
-    ws.on('close', () => console.log('socket closed'));
-  });
-  page.on('request', request => {
-    const url = new URL(request.url());
-    if (gameLink && (url.search.includes('launch=') || url.hash)) problems.push('Game link leaked');
-    if (online && url.origin === new URL(env.HORIZON_API_DISCOVERY).origin) return;
-    if (url.origin !== origin && url.protocol !== 'blob:') problems.push(request.url());
-  });
   await joinGame(page, origin, player, port);
   assert.deepEqual(problems, []);
-  const guest = async () => (await control('lan status')).guests.find(g => g.name === player);
+  const guest = guests => guests.find(g => g.name === player);
   // The loading screen is itself the first WebGPU frame. Wait for a
   // server-side PlayerLoaded acknowledgement before sending input.
-  async function waitForPlayer(ready, timeout = 15000) {
+  async function waitForPlayer(ready, timeout = 15000, client = page) {
     const end = Date.now() + timeout;
     do {
-      const player = await guest();
-      if (await ready(player)) return player;
+      const { guests } = await control('lan status');
+      const first = guest(guests);
+      if (ready(first, guests)) return first;
       assert.deepEqual(problems, []);
-      if (await page.locator('#reload').isVisible()) throw Error(await page.locator('#status').textContent());
+      if (await client.locator('#reload').isVisible()) throw Error(await client.locator('#status').textContent());
       await control('wait 4');
     } while (Date.now() < end);
     throw Error('Timed out waiting for player state: ' + JSON.stringify(await control('lan status')));
@@ -295,7 +304,7 @@ try {
   await control('command tp ' + player + ' 0.5 96 0.5 0 0');
   await waitForPlayer(p => p?.position[1] === 96);
   await control('wait 10');
-  const start = (await guest()).position;
+  const start = guest((await control('lan status')).guests).position;
   if (!await page.evaluate(() => !!document.pointerLockElement)) await page.mouse.click(640, 360);
   await page.waitForFunction(() => !!document.pointerLockElement);
   // A fresh windowed game must accept jump while sprint and forward are
@@ -315,12 +324,11 @@ try {
     // Independent cookies and IndexedDB, like two visitors to one deployment.
     const other = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const second = await other.newPage();
-    second.on('pageerror', error => problems.push(error.message));
     await joinGame(second, origin, 'SecondTest', port);
-    await waitForPlayer(async player => {
-      assert.ok(player?.loaded, 'First guest disconnected');
-      return (await control('lan status')).guests.some(g => g.name === 'SecondTest' && g.loaded);
-    }, 90000);
+    await waitForPlayer((first, guests) => {
+      assert.ok(first?.loaded, 'First guest disconnected');
+      return guests.some(g => g.name === 'SecondTest' && g.loaded);
+    }, 90000, second);
     console.log('Two distinct WASM players joined the same world.');
   }
   const launcher = await context.newPage();
