@@ -1,6 +1,6 @@
 // Browser probes run in a fresh temporary profile. Serve just the supplied
 // fixture files and shared WASI glue via Playwright, without opening a port.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 
 export async function withBrowser(files, run, options = {}, contextOptions = {}) {
@@ -10,9 +10,9 @@ export async function withBrowser(files, run, options = {}, contextOptions = {})
   try {
     const context = await browser.newContext(contextOptions);
     if (!files.has('/')) files.set('/', ['text/html', '<!doctype html><title>Horizon test</title>']);
-    for (const name of ['cache', 'files', 'worker', 'index', 'resources', 'network']) {
-      const url = new URL(`../../web/browser/wasi/${name}.js`, import.meta.url);
-      files.set(`/wasi/${name}.js`, ['text/javascript', readFileSync(url)]);
+    const wasi = new URL('../../web/browser/wasi/', import.meta.url);
+    for (const name of readdirSync(wasi)) {
+      if (name.endsWith('.js')) files.set(`/wasi/${name}`, ['text/javascript', readFileSync(new URL(name, wasi))]);
     }
     await context.route('**/*', route => {
       const file = files.get(new URL(route.request().url()).pathname);

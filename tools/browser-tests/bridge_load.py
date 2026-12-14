@@ -55,7 +55,8 @@ async def join(index, origin, bridge_port, game_port):
     )
     headers = (await reader.readuntil(b"\r\n\r\n")).decode().splitlines()
     writer.close()
-    assert " 303 " in headers[0], headers[0]
+    if " 303 " not in headers[0]:
+        raise RuntimeError(f"Login failed for {name}: {headers[0]}")
     cookie = next(
         h.split(": ", 1)[1].split(";")[0]
         for h in headers
@@ -75,7 +76,8 @@ async def join(index, origin, bridge_port, game_port):
     profile = bytes([0, len(name)]) + name.encode() + bytes(16)
     for frame in [hello, profile]:
         await socket.send(bytes([len(frame)]) + frame)
-    assert await socket.recv() == bytes([2, 3, 1])
+    if await socket.recv() != bytes([2, 3, 1]):
+        raise RuntimeError(f"Expected Set Compression for {name}")
     return socket
 
 
@@ -85,7 +87,8 @@ async def exchange(socket, index, sequence):
     received = await socket.recv()
     while len(received) < UPDATE:
         received += await socket.recv()
-    assert received == request * (UPDATE // MOVE)
+    if received != request * (UPDATE // MOVE):
+        raise RuntimeError(f"Wrong update for player {index}, sequence {sequence}")
 
 
 def usage(pid):
