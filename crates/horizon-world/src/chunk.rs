@@ -306,21 +306,46 @@ impl BlockState {
         }
         Tag::Compound(map)
     }
-    pub fn from_nbt(tag: &Tag) -> io::Result<Self> {
+    fn nbt_fields(tag: &Tag) -> io::Result<(&JavaString, Option<&Compound>)> {
         if let Tag::String(name) = tag {
-            return Ok(Self {
-                name: name.to_string().map_err(|e| invalid(e.to_string()))?,
-                properties: BlockProperties::new(),
-            });
+            return Ok((name, None));
         }
         let Some(Tag::String(name)) = tag.get("id") else {
             return Err(invalid("block state is missing id"));
         };
-        let mut properties = Vec::new();
-        if let Some(tag) = tag.get("properties") {
-            let Tag::Compound(map) = tag else {
-                return Err(invalid("block properties are not a compound"));
-            };
+        match tag.get("properties") {
+            None => Ok((name, None)),
+            Some(Tag::Compound(map)) => Ok((name, Some(map))),
+            _ => Err(invalid("block properties are not a compound")),
+        }
+    }
+    /// Per-state tables repeat the registry's identities. Compare the borrowed
+    /// strings directly instead of constructing a second state for each entry.
+    pub(crate) fn matches_nbt(&self, tag: &Tag) -> io::Result<bool> {
+        let (name, fields) = Self::nbt_fields(tag)?;
+        let same_properties = match fields {
+            None => self.properties.is_empty(),
+            Some(map) => {
+                map.len() == self.properties.len()
+                    && map
+                        .iter()
+                        .zip(&self.properties)
+                        .all(|((key, tag), (k, v))| {
+                            key.eq_str(k) && matches!(tag, Tag::String(value) if value.eq_str(v))
+                        })
+            }
+        };
+        if same_properties && name.eq_str(&self.name) {
+            return Ok(true);
+        }
+        // Preserve validation errors and handle keys whose UTF-16 and UTF-8
+        // sort orders differ.
+        Ok(*self == Self::from_nbt(tag)?)
+    }
+    pub fn from_nbt(tag: &Tag) -> io::Result<Self> {
+        let (name, fields) = Self::nbt_fields(tag)?;
+        let mut properties = Vec::with_capacity(fields.map_or(0, Compound::len));
+        if let Some(map) = fields {
             for (k, v) in map {
                 let Tag::String(v) = v else {
                     return Err(invalid("block property is not a string"));

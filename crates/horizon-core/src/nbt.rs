@@ -15,20 +15,6 @@ fn push_units(units: &mut Vec<u16>, value: &str) {
     }
 }
 
-/// Whether `units` is [`key`](str)'s UTF-16: for an ASCII key, compared byte by byte against the
-/// units instead of encoding the key first.
-fn units_are(units: &[u16], key: &str) -> bool {
-    if key.is_ascii() {
-        units.len() == key.len()
-            && units
-                .iter()
-                .zip(key.bytes())
-                .all(|(&unit, byte)| unit == u16::from(byte))
-    } else {
-        units.iter().copied().eq(key.encode_utf16())
-    }
-}
-
 impl From<&str> for JavaString {
     fn from(value: &str) -> Self {
         let mut units = Vec::with_capacity(value.len());
@@ -50,6 +36,20 @@ fn with_key<R>(key: &str, f: impl FnOnce(&JavaString) -> R) -> R {
 }
 
 impl JavaString {
+    /// Compare without allocating a string or replacing unpaired surrogates.
+    pub fn eq_str(&self, text: &str) -> bool {
+        if text.is_ascii() {
+            self.0.len() == text.len()
+                && self
+                    .0
+                    .iter()
+                    .zip(text.bytes())
+                    .all(|(&unit, byte)| unit == u16::from(byte))
+        } else {
+            self.0.iter().copied().eq(text.encode_utf16())
+        }
+    }
+
     pub fn to_string(&self) -> Result<String, std::string::FromUtf16Error> {
         String::from_utf16(&self.0)
     }
@@ -634,7 +634,7 @@ impl<'a> Reader<'a, '_> {
         Ok(Tag::Compound(map))
     }
     fn bounds(&self, name: &JavaString) -> bool {
-        self.bounded.is_some_and(|b| is_key(name, b.key))
+        self.bounded.is_some_and(|b| name.eq_str(b.key))
     }
     /// The `paths` that end at the compound at `depth`, so its [`Bounded::key`] is bounded.
     fn holds_bounded(&self, paths: u32, depth: usize) -> bool {
@@ -644,7 +644,7 @@ impl<'a> Reader<'a, '_> {
     /// The `paths` that lead on from the compound at `depth` through its child `name`.
     fn descend(&self, paths: u32, depth: usize, name: &JavaString) -> u32 {
         self.parent_paths(paths)
-            .filter(|(_, path)| path.get(depth).is_some_and(|key| is_key(name, key)))
+            .filter(|(_, path)| path.get(depth).is_some_and(|key| name.eq_str(key)))
             .fold(0, |next, (i, _)| next | 1 << i)
     }
     /// The [`Bounded::parents`] paths whose bits are set in `paths`, with their indices.
@@ -745,7 +745,7 @@ impl<'a> Reader<'a, '_> {
     fn streams(&self, name: &JavaString) -> bool {
         self.stream
             .as_ref()
-            .is_some_and(|(key, _)| units_are(&name.0, key))
+            .is_some_and(|(key, _)| name.eq_str(key))
     }
     /// A list's payload handed to the visitor element by element; the tree
     /// keeps it empty. Elements the visitor leaves are read and dropped.
@@ -819,10 +819,6 @@ impl ListElements<'_, '_, '_> {
     pub fn error(&self, reason: &'static str) -> Error {
         self.reader.error(reason)
     }
-}
-
-fn is_key(name: &JavaString, key: &str) -> bool {
-    units_are(&name.0, key)
 }
 
 /// `DataInput.readUTF`'s decoding, accepting its overlong sequences; `None`

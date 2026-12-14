@@ -449,10 +449,8 @@ impl<'t, 'r> BlockTable<'t, 'r> {
             if states.len() != self.registry.len() {
                 return Err(invalid(format!("{what} registry size mismatch")));
             }
-            for (id, state) in states.iter().enumerate() {
-                if self.registry.state(BlockStateId(id as u32))
-                    != Some(&BlockState::from_nbt(state)?)
-                {
+            for (expected, state) in self.registry.data.states.iter().zip(states) {
+                if !expected.matches_nbt(state)? {
                     return Err(invalid(format!("{what} state identities differ")));
                 }
             }
@@ -503,14 +501,16 @@ impl<'r> BlockTableFile<'r> {
             if states.len() != registry.len() {
                 return Err(states.error("table registry size mismatch"));
             }
-            let mut id = 0u32;
-            while let Some(tag) = states.next_element()? {
-                let state =
-                    BlockState::from_nbt(&tag).map_err(|_| states.error("invalid table state"))?;
-                if registry.state(BlockStateId(id)) != Some(&state) {
+            for expected in &registry.data.states {
+                let tag = states
+                    .next_element()?
+                    .ok_or_else(|| states.error("missing table state"))?;
+                if !expected
+                    .matches_nbt(&tag)
+                    .map_err(|_| states.error("invalid table state"))?
+                {
                     return Err(states.error("table state identities differ"));
                 }
-                id += 1;
             }
             Ok(())
         };
@@ -553,6 +553,33 @@ mod tests {
             map.insert(JavaString::from("properties"), Tag::Compound(props));
         }
         Tag::Compound(map)
+    }
+
+    #[test]
+    fn table_states_compare_unicode_properties_losslessly() {
+        // U+10000 sorts before U+E000 in the Java compound and after it
+        // in the registry. Unpaired surrogates must still fail decoding.
+        let expected = BlockState {
+            name: "test:door".into(),
+            properties: [
+                ("\u{e000}".into(), "north".into()),
+                ("\u{10000}".into(), "open".into()),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let mut tag = state("test:door", &[("\u{10000}", "open"), ("\u{e000}", "north")]);
+        assert!(expected.matches_nbt(&tag).unwrap());
+        let value = |tag: &mut Tag, text| {
+            *tag.get_mut("properties")
+                .unwrap()
+                .get_mut("\u{e000}")
+                .unwrap() = Tag::String(text);
+        };
+        value(&mut tag, "south".into());
+        assert!(!expected.matches_nbt(&tag).unwrap());
+        value(&mut tag, JavaString(vec![0xd800]));
+        assert!(expected.matches_nbt(&tag).is_err());
     }
 
     /// A registry with a defaulted block, a block with one property and one
