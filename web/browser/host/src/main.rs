@@ -12,14 +12,13 @@ use axum::{
     response::{IntoResponse, Response},
     serve::ListenerExt,
 };
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
 
 const USAGE: &str = "Usage: horizon-browser-host [--port PORT] [--bridge-port PORT]";
 const CSP: &str = "default-src 'self'; img-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'";
 
-#[derive(Clone)]
 struct Site {
     hosts: Vec<HeaderValue>,
     bridge: Option<u16>,
@@ -47,7 +46,7 @@ fn asset(path: &str) -> bool {
     }
 }
 
-async fn serve(State(site): State<Site>, mut request: Request, next: Next) -> Response {
+async fn serve(State(site): State<Arc<Site>>, mut request: Request, next: Next) -> Response {
     if !request
         .headers()
         .get(header::HOST)
@@ -124,7 +123,7 @@ fn site_hosts(port: u16, origin: Option<&str>) -> Result<Vec<HeaderValue>, &'sta
 }
 
 fn router(root: PathBuf, hosts: Vec<HeaderValue>, bridge: Option<u16>) -> Router {
-    let site = Site { hosts, bridge };
+    let site = Arc::new(Site { hosts, bridge });
     let files = ServeDir::new(root)
         .append_index_html_on_directories(false)
         .precompressed_br()
