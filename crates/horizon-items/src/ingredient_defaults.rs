@@ -1,42 +1,71 @@
 //! Tag-only item table construction.
 use super::*;
+use horizon_world::json_file;
+
+fn optional<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match json_file::read(path) {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 impl Items {
     /// Only the block and item tags (and the enchantment registry, which the
     /// station rules and loot functions are built from), for tools that need
     /// tag membership.
     pub fn tags_only(root: &Path, overlay: &PackOverlay, defaults: &ItemDefaults) -> Result<Self> {
+        let entity_tags = load_tags(root, "entity_type", overlay)?;
+        let mut items = Self::tag_catalog(root, overlay, defaults, entity_tags, Vec::new())?;
+        load_component_damage_registry(root, overlay, &mut items)?;
+        Ok(items)
+    }
+
+    /// Both full and tag-only catalogs use the same registry snapshot. Keep it
+    /// local to this load so a pack reload picks up changes to the export.
+    pub(super) fn tag_catalog(
+        root: &Path,
+        overlay: &PackOverlay,
+        defaults: &ItemDefaults,
+        entity_type_tags: HashMap<String, HashSet<String>>,
+        order: Vec<Arc<str>>,
+    ) -> Result<Self> {
         let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
             root, overlay, defaults,
         )?);
-        let entity_type_tags = load_tags(root, "entity_type", overlay)?;
-        let block_tag_order = load_tag_lists(root, "block", overlay)?;
-        let item_tag_order = load_tag_lists(root, "item", overlay)?;
-        let fluid_tag_order = load_tag_lists(root, "fluid", overlay)?;
-        let mut items = Self {
+        let export = optional(&root.join("command-registries.json"))?.unwrap_or(Value::Null);
+        let tags = |kind| tag_lists(root, kind, overlay, Some(&export));
+        let block_tag_order = tags("block")?;
+        let item_tag_order = tags("item")?;
+        let fluid_tag_order = tags("fluid")?;
+        Ok(Self {
             items: Default::default(),
             block_items: Default::default(),
-            component_registry: component_registry(root, &enchantments, &entity_type_tags)?,
+            component_registry: component_registry(
+                root,
+                &export,
+                &enchantments,
+                &entity_type_tags,
+            )?,
             component_defaults: component_defaults(defaults)?,
             mob_visibility: HashMap::new(),
-            order: Vec::new(),
-            registry_order: Vec::new(),
+            registry_order: registry_order(&export, &order),
+            order,
             block_tags: tag_sets(&block_tag_order),
             item_tags: tag_sets(&item_tag_order),
             fluid_tags: tag_sets(&fluid_tag_order),
             item_tag_order,
             block_tag_order,
             fluid_tag_order,
-            biome_tag_order: load_tag_lists(root, "worldgen/biome", overlay)?,
-            structure_tag_order: load_tag_lists(root, "worldgen/structure", overlay)?,
+            biome_tag_order: tags("worldgen/biome")?,
+            structure_tag_order: tags("worldgen/structure")?,
             entity_type_tags: Arc::new(entity_type_tags),
             loot: Default::default(),
             predicates: Default::default(),
             songs: HashMap::new(),
             instruments: HashMap::new(),
             enchantments,
-        };
-        load_component_damage_registry(root, overlay, &mut items)?;
-        Ok(items)
+        })
     }
 
     /// Bind ingredient codecs to the world's frozen damage registry and reloaded tags.
@@ -75,7 +104,7 @@ pub(super) fn load_component_damage_registry(
 }
 
 /// Preserve the exact loaded prototype, including native default-component changes.
-pub(super) fn component_defaults(
+fn component_defaults(
     defaults: &ItemDefaults,
 ) -> Result<Arc<HashMap<String, horizon_core::nbt::Compound>>> {
     defaults
@@ -145,26 +174,27 @@ pub(super) fn block_items(root: &Path) -> Result<HashMap<String, String>> {
 }
 
 /// Registry metadata used by ingredient component codecs at the load boundary.
-pub(super) fn component_registry(
+fn component_registry(
     root: &Path,
+    export: &Value,
     enchantments: &crate::enchant::Enchantments,
     entity_tags: &HashMap<String, HashSet<String>>,
 ) -> Result<Arc<horizon_client_core::registries::Registries>> {
     let mut registry = horizon_client_core::registries::Registries::default();
-    let path = root.join("command-registries.json");
-    if path.exists() {
-        registry.fill_from_export(&serde_json::from_slice(&read_source(&path)?)?);
+    registry.fill_from_export(export);
+    #[derive(serde::Deserialize)]
+    struct Components {
+        #[serde(default, rename = "minecraft:data_component_type")]
+        types: Value,
     }
-    let path = root.join("registries.json");
-    if path.exists() {
-        let json: Value = serde_json::from_slice(&read_source(&path)?)?;
-        if let Some(entries) = json["minecraft:data_component_type"]["entries"].as_object() {
-            registry
-                .by_registry
-                .entry("minecraft:data_component_type".into())
-                .or_default()
-                .ids = entries.keys().cloned().collect();
-        }
+    if let Some(components) = optional::<Components>(&root.join("registries.json"))?
+        && let Some(entries) = components.types["entries"].as_object()
+    {
+        registry
+            .by_registry
+            .entry("minecraft:data_component_type".into())
+            .or_default()
+            .ids = entries.keys().cloned().collect();
     }
     registry.set_enchantment_ids(
         enchantments
@@ -175,22 +205,14 @@ pub(super) fn component_registry(
     );
     // The prepared entity table includes content-mod types, unlike a vanilla-only
     // command export. Re-read it for each catalog/load, including pack reload.
-    let path = root.join("entity-types.json");
-    let entity_ids = match read_source(&path) {
-        Ok(bytes) => {
-            let rows: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
-            Some(
-                rows.keys()
-                    .map(|name| {
-                        horizon_core::identifier::Identifier::parse(name).map(|id| id.to_string())
-                    })
-                    .collect::<std::result::Result<Vec<_>, _>>()?,
-            )
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
+    type EntityTypes = std::collections::BTreeMap<String, serde::de::IgnoredAny>;
+    let entity_ids = match optional::<EntityTypes>(&root.join("entity-types.json"))? {
+        Some(rows) => rows
+            .keys()
+            .map(|name| horizon_core::identifier::Identifier::parse(name).map(|id| id.to_string()))
+            .collect::<std::result::Result<Vec<_>, _>>()?,
+        None => registry.ids("minecraft:entity_type").to_vec(),
     };
-    let entity_ids = entity_ids.unwrap_or_else(|| registry.ids("minecraft:entity_type").to_vec());
     let entities = registry
         .by_registry
         .entry("minecraft:entity_type".into())

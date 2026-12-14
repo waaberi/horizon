@@ -500,22 +500,19 @@ impl std::hash::Hash for ItemStack {
 }
 /// `order`'s items in the registry's order (`command-registries.json`'s
 /// `items`, exported from the game); `order` itself when that is missing.
-fn registry_order(root: &Path, order: &[Arc<str>]) -> Vec<Arc<str>> {
-    #[derive(serde::Deserialize)]
-    struct Export {
-        items: Vec<String>,
+fn registry_order(export: &Value, order: &[Arc<str>]) -> Vec<Arc<str>> {
+    use serde::Deserialize;
+    if order.is_empty() {
+        return Vec::new();
     }
-    let listed = horizon_world::json_file::read::<Export>(&root.join("command-registries.json"))
-        .map(|export| export.items)
-        .unwrap_or_default();
+    let listed = Vec::<&str>::deserialize(&export["items"]).unwrap_or_default();
     if listed.is_empty() {
         return order.to_vec();
     }
-    let known: HashSet<&str> = order.iter().map(|i| &**i).collect();
+    let known: HashMap<_, _> = order.iter().map(|id| (id.as_ref(), id)).collect();
     listed
-        .iter()
-        .filter(|i| known.contains(i.as_str()))
-        .map(|i| Arc::from(i.as_str()))
+        .into_iter()
+        .filter_map(|id| known.get(id).copied().cloned())
         .collect()
 }
 /// Item ids standing for a loot table's `minecraft:dynamic` entries.
@@ -792,6 +789,15 @@ pub(crate) fn load_tag_lists(
     kind: &str,
     overlay: &PackOverlay,
 ) -> Result<HashMap<String, Vec<String>>> {
+    tag_lists(root, kind, overlay, None)
+}
+
+fn tag_lists(
+    root: &Path,
+    kind: &str,
+    overlay: &PackOverlay,
+    export: Option<&Value>,
+) -> Result<HashMap<String, Vec<String>>> {
     let mut raw: HashMap<String, TagLayers> = HashMap::new();
     /// Through `json_folder`: from the prepared data file, and read once for
     /// the tables a load builds from the same tags.
@@ -879,7 +885,7 @@ pub(crate) fn load_tag_lists(
             }
         }
     }
-    let known = frozen_registry_ids(root, kind);
+    let known = frozen_registry_ids(root, kind, export);
     Ok(TagLayers::resolve_all(raw, |id| {
         known.as_ref().is_none_or(|ids| ids.contains(id))
     }))
@@ -908,10 +914,10 @@ fn declared_fluid_ids() -> Vec<String> {
 /// join, and the entity types of `entity-types.json`, which holds the mods'
 /// too. None for a data-driven registry, or a root without the export: then
 /// every element is taken.
-fn frozen_registry_ids(root: &Path, kind: &str) -> Option<HashSet<String>> {
-    let qualify = |id: &str| {
+fn frozen_registry_ids(root: &Path, kind: &str, export: Option<&Value>) -> Option<HashSet<String>> {
+    let qualify = |id: String| {
         if id.contains(':') {
-            id.to_owned()
+            id
         } else {
             format!("minecraft:{id}")
         }
@@ -922,27 +928,32 @@ fn frozen_registry_ids(root: &Path, kind: &str) -> Option<HashSet<String>> {
         let rows: HashMap<String, serde::de::IgnoredAny> = serde_json::from_slice(&bytes)
             .inspect_err(|e| log::warn!("Horizon: entity-types.json is unreadable: {e}"))
             .ok()?;
-        return Some(rows.keys().map(|id| qualify(id)).collect());
+        return Some(rows.into_keys().map(qualify).collect());
     }
     if !matches!(kind, "block" | "item" | "fluid" | "entity_type") {
         return None;
     }
     #[derive(serde::Deserialize)]
-    struct Export<'a> {
-        #[serde(borrow, default)]
-        by_registry: HashMap<String, &'a serde_json::value::RawValue>,
-    }
-    #[derive(serde::Deserialize)]
     struct Ids {
         ids: Vec<String>,
     }
-    let bytes = read_source(&root.join("command-registries.json")).ok()?;
-    let export: Export = serde_json::from_slice(&bytes)
-        .inspect_err(|e| log::warn!("Horizon: command-registries.json is unreadable: {e}"))
-        .ok()?;
-    let ids: Ids =
-        serde_json::from_str(export.by_registry.get(&format!("minecraft:{kind}"))?.get()).ok()?;
-    let mut known: HashSet<String> = ids.ids.iter().map(|id| qualify(id)).collect();
+    let key = format!("minecraft:{kind}");
+    let ids: Ids = if let Some(export) = export {
+        serde::Deserialize::deserialize(&export["by_registry"][&key]).ok()?
+    } else {
+        // A single tag lookup can skip the rest of the command export.
+        #[derive(serde::Deserialize)]
+        struct Export<'a> {
+            #[serde(borrow, default)]
+            by_registry: HashMap<String, &'a serde_json::value::RawValue>,
+        }
+        let bytes = read_source(&root.join("command-registries.json")).ok()?;
+        let export: Export = serde_json::from_slice(&bytes)
+            .inspect_err(|e| log::warn!("Horizon: command-registries.json is unreadable: {e}"))
+            .ok()?;
+        serde_json::from_str(export.by_registry.get(&key)?.get()).ok()?
+    };
+    let mut known: HashSet<String> = ids.ids.into_iter().map(qualify).collect();
     if kind == "fluid" {
         // A tank-only fluid a mod declared with `declare_fluid` is in no
         // export, but vanilla registers every declared fluid, so a tag may
@@ -1357,39 +1368,14 @@ impl Items {
         // game's own: one map with the loot data of the same root and packs.
         let loot = horizon_world::loot::shared_tables(root, overlay)?;
         let predicates = horizon_world::loot::load_predicates(root, overlay)?;
-        let registry_order = registry_order(root, &order);
-        let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
-            root, overlay, defaults,
-        )?);
-        let block_tag_order = load_tag_lists(root, "block", overlay)?;
-        let item_tag_order = load_tag_lists(root, "item", overlay)?;
-        let fluid_tag_order = load_tag_lists(root, "fluid", overlay)?;
         Ok(Self {
             items: Arc::new(items),
-            block_items: Default::default(),
-            component_registry: ingredient_defaults::component_registry(
-                root,
-                &enchantments,
-                &entity_tags,
-            )?,
-            component_defaults: ingredient_defaults::component_defaults(defaults)?,
             mob_visibility,
-            order,
-            registry_order,
-            block_tags: tag_sets(&block_tag_order),
-            item_tags: tag_sets(&item_tag_order),
-            fluid_tags: tag_sets(&fluid_tag_order),
-            item_tag_order,
-            block_tag_order,
-            fluid_tag_order,
-            biome_tag_order: load_tag_lists(root, "worldgen/biome", overlay)?,
-            structure_tag_order: load_tag_lists(root, "worldgen/structure", overlay)?,
-            entity_type_tags: Arc::new(entity_tags),
             loot,
             predicates: Arc::new(predicates),
             songs: load_songs(root, overlay),
             instruments: load_instruments(root, overlay),
-            enchantments,
+            ..Self::tag_catalog(root, overlay, defaults, entity_tags, order)?
         })
     }
     /// Use the server's loaded loot-table snapshot for item and block drops.
