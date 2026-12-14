@@ -24,21 +24,15 @@ impl super::HudRenderer {
                 continue;
             }
             let (w, h) = rect.texels((texture.width(), texture.height()));
-            let pixels = if blend.millis == 0 {
-                animation.resized_pixels(blend.frame, w, h)
-            } else {
-                let current = animation.resized_pixels(blend.frame, w, h);
-                let next = animation.resized_pixels(blend.next, w, h);
+            let mut pixels = animation.frame_view(blend.frame, w, h);
+            if blend.millis != 0 {
+                let next = animation.frame_view(blend.next, w, h);
                 let millis = blend.millis;
-                current
-                    .iter()
-                    .zip(next)
-                    .map(|(&a, b)| {
-                        ((u32::from(a) * (1000 - millis) + u32::from(b) * millis + 500) / 1000)
-                            as u8
-                    })
-                    .collect()
-            };
+                for (a, &b) in pixels.to_mut().iter_mut().zip(next.iter()) {
+                    *a = ((u32::from(*a) * (1000 - millis) + u32::from(b) * millis + 500) / 1000)
+                        as u8;
+                }
+            }
             uploads.texture(
                 encoder,
                 wgpu::TexelCopyTextureInfo {

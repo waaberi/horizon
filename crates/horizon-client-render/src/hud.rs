@@ -1955,7 +1955,7 @@ impl HudAtlas {
                 continue;
             };
             let (tw, th) = rect.texels((width, height));
-            let image = animation.resized_pixels(animation.frame(0), tw, th);
+            let image = animation.frame_view(animation.frame(0), tw, th);
             let x = (rect.u0 * width as f32).round() as usize;
             let y = (rect.v0 * height as f32).round() as usize;
             let row_bytes = tw as usize * 4;

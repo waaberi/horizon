@@ -8,6 +8,7 @@ use horizon_assets::animation::{AnimationClip, AnimationMetadata};
 #[cfg(test)]
 use std::path::Path;
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     sync::{
         Arc,
@@ -175,21 +176,26 @@ impl SpriteAnimation {
     /// A frame nearest-resampled to `width` x `height`. A frame that is not square yet reads as
     /// its square (of its longer side) would: the texels the layer will hold.
     pub fn resized_pixels(&self, frame: usize, width: u32, height: u32) -> Vec<u8> {
+        self.frame_view(frame, width, height).into_owned()
+    }
+
+    /// The HUD can upload a same-size frame directly. Only allocate when resizing it.
+    pub(crate) fn frame_view(&self, frame: usize, width: u32, height: u32) -> Cow<'_, [u8]> {
         let source = self.pixels(frame);
         let [fw, fh] = self
             .shape
             .unwrap_or_else(|| [(source.len() / 4).isqrt() as u32; 2]);
         if width == 0 || height == 0 || fw == 0 || fh == 0 {
-            return Vec::new();
+            return Cow::Borrowed(&[]);
         }
         if fw == fh {
             if width == fw && height == fh {
-                return source.to_vec();
+                return Cow::Borrowed(source);
             }
             if width == height {
                 let mut out = Vec::with_capacity(width as usize * height as usize * 4);
                 resample_into(source, fw, width, &mut out);
-                return out;
+                return Cow::Owned(out);
             }
         }
         let side = u64::from(fw.max(fh));
@@ -207,7 +213,7 @@ impl SpriteAnimation {
                 out.extend_from_slice(&source[offset..offset + 4]);
             }
         }
-        out
+        Cow::Owned(out)
     }
     pub fn pixels(&self, frame: usize) -> &[u8] {
         self.frames.pixels(frame)
