@@ -227,6 +227,17 @@ impl Connection {
     pub fn connect_server(host: &str, port: u16, timeout: Duration) -> Result<Self> {
         Self::connect_server_with_address(host, port, timeout).map(|(connection, _, _)| connection)
     }
+    /// Background server-list probes must leave capacity for a join and its version check.
+    pub fn connect_for_list(host: &str, port: u16, timeout: Duration) -> Result<Self> {
+        #[cfg(target_os = "wasi")]
+        {
+            browser::open(host, port, timeout, browser::Purpose::ServerList)
+        }
+        #[cfg(not(target_os = "wasi"))]
+        {
+            Self::connect_server(host, port, timeout)
+        }
+    }
     /// `ConnectScreen.startConnecting`: login handshakes use the resolved host
     /// and port, including an SRV redirect, rather than the status request's address.
     pub fn connect_server_with_address(
@@ -237,7 +248,7 @@ impl Connection {
         #[cfg(target_os = "wasi")]
         {
             // The bridge performs DNS. Keep the requested host for the handshake.
-            let c = Self::over(Stream::Browser(browser::open(host, port, timeout)?))?;
+            let c = browser::open(host, port, timeout, browser::Purpose::Join)?;
             Ok((c, host.to_owned(), port))
         }
         #[cfg(not(target_os = "wasi"))]

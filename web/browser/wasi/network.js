@@ -67,11 +67,12 @@ export function network(memory) {
     return id;
   }
 
-  function connect(ptr, length, port, timeout) {
+  function connect(ptr, length, port, timeout, list) {
     const host = text(ptr, length);
     const url = new URL('/socket', location.origin);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     url.search = new URLSearchParams({ host, port });
+    if (list) url.searchParams.set('list', 'true');
     const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
     const id = ++next;

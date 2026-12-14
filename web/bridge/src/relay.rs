@@ -52,34 +52,47 @@ pub fn extra_sockets(players: usize) -> Arc<Semaphore> {
 
 #[derive(Default)]
 pub struct Sockets {
-    total: usize,
+    foreground: usize,
+    list: usize,
     pub games: usize,
     pub downloading: bool,
 }
 
-// Charge the shared pool for the number of sockets above the two reserved
-// per player. A ping can end before a game opened later on a borrowed slot.
-// In that case the ping's departure immediately returns the borrowed slot.
+// List pings always use the shared pool. Unmarked connections (including
+// older clients) can borrow capacity above their two reserved slots.
 struct Slot {
     logout: watch::Receiver<Mutex<Sockets>>,
     pool: Arc<Semaphore>,
+    list: bool,
     playing: bool,
 }
 
 impl Slot {
-    fn take(sockets: &watch::Sender<Mutex<Sockets>>, pool: &Arc<Semaphore>) -> Option<Self> {
+    fn take(
+        sockets: &watch::Sender<Mutex<Sockets>>,
+        pool: &Arc<Semaphore>,
+        list: bool,
+    ) -> Option<Self> {
         let count = sockets.borrow();
         let mut active = count.lock().unwrap();
-        if active.total >= PER_PLAYER {
+        if active.foreground + active.list >= PER_PLAYER {
             return None;
         }
-        if active.total >= RESERVED {
-            pool.try_acquire().ok()?.forget();
+        if list {
+            if active.list >= PER_PLAYER - RESERVED {
+                return None;
+            }
+            active.list += 1;
+        } else {
+            if active.foreground >= RESERVED {
+                pool.try_acquire().ok()?.forget();
+            }
+            active.foreground += 1;
         }
-        active.total += 1;
         Some(Self {
             logout: sockets.subscribe(),
             pool: pool.clone(),
+            list,
             playing: false,
         })
     }
@@ -94,10 +107,14 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let count = self.logout.borrow();
         let mut active = count.lock().unwrap();
-        if active.total > RESERVED {
-            self.pool.add_permits(1);
+        if self.list {
+            active.list -= 1;
+        } else {
+            active.foreground -= 1;
+            if active.foreground >= RESERVED {
+                self.pool.add_permits(1);
+            }
         }
-        active.total -= 1;
         if self.playing {
             active.games -= 1;
         }
@@ -109,21 +126,24 @@ fn ending_an_early_ping_returns_capacity_while_the_game_stays_connected() {
     let pool = Arc::new(Semaphore::new(1));
     let first = watch::channel(Mutex::default()).0;
     let other = watch::channel(Mutex::default()).0;
-    let ping = Slot::take(&first, &pool).unwrap();
-    let _version = Slot::take(&first, &pool).unwrap();
-    let _game = Slot::take(&first, &pool).unwrap();
-    let _other_game = Slot::take(&other, &pool).unwrap();
-    let _other_version = Slot::take(&other, &pool).unwrap();
-    assert!(Slot::take(&other, &pool).is_none());
+    let connect = |session| Slot::take(session, &pool, false);
+    let ping = connect(&first).unwrap();
+    let _version = connect(&first).unwrap();
+    let _game = connect(&first).unwrap();
+    let _other_game = connect(&other).unwrap();
+    let _other_version = connect(&other).unwrap();
+    assert!(connect(&other).is_none());
     drop(ping);
-    let _other_ping = Slot::take(&other, &pool).unwrap();
-    assert!(Slot::take(&first, &pool).is_none());
+    let _other_ping = connect(&other).unwrap();
+    assert!(connect(&first).is_none());
 }
 
 #[derive(Deserialize)]
 pub struct Target {
     host: String,
     port: u16,
+    #[serde(default)]
+    list: bool,
 }
 
 pub async fn socket(
@@ -134,15 +154,32 @@ pub async fn socket(
 ) -> std::result::Result<Response, StatusCode> {
     let (account, mut slot) = app
         .reserve(&headers, |session| {
-            let slot = Slot::take(&session.sockets, &app.extra_sockets)
+            let slot = Slot::take(&session.sockets, &app.extra_sockets, target.list)
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             Ok((session.player.clone(), slot))
         })
         .await?;
     let address = (target.host, target.port);
-    let (tcp, resolved) = tokio::select! {
+    // Queue only after reserving a slot in the session. Count the wait
+    // against the dial deadline and cancel it on logout.
+    let dial = async {
+        let permit = if slot.list {
+            Some(
+                app.extra_sockets
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+            )
+        } else {
+            None
+        };
+        let (tcp, resolved) = app.servers.dial(&address).await?;
+        Ok::<_, StatusCode>((tcp, resolved, permit))
+    };
+    let (tcp, resolved, permit) = tokio::select! {
         _ = slot.logout.changed() => return Err(StatusCode::UNAUTHORIZED),
-        result = timeout(Duration::from_secs(8), app.servers.dial(&address)) =>
+        result = timeout(Duration::from_secs(8), dial) =>
             result.map_err(|_| StatusCode::GATEWAY_TIMEOUT)??,
     };
     Ok(upgrade
@@ -154,6 +191,7 @@ pub async fn socket(
         .max_frame_size(MAX_CLIENT_MESSAGE)
         .max_message_size(MAX_CLIENT_MESSAGE)
         .on_upgrade(move |mut ws| async move {
+            let _permit = permit;
             let mut logout = slot.logout.clone();
             tokio::select! {
                 _ = logout.changed() => (),
@@ -236,7 +274,7 @@ async fn negotiate(
             tcp.write_all(&frame::prefixed(&body)).await?;
             return Ok(Relay::Plain);
         }
-        handshake::LOGIN | handshake::TRANSFER => {}
+        handshake::LOGIN | handshake::TRANSFER if !slot.list => {}
         _ => return Err("invalid intention".into()),
     }
     let login = packet(message(ws).await?, 1024)?;

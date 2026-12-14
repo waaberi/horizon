@@ -241,8 +241,9 @@ connection keeps its slot. Guest, invitation and one-use sessions need their
 slot until sign-out or expiry because they have no saved account.
 
 Each session has room for a connection and a simultaneous version check.
-Up to six more sockets per session can use a shared pool for server-list
-pings. The pool size is the session limit clamped to 6–128. Allow two file
+Server-list pings wait for shared capacity within the connection timeout.
+Up to six additional sockets per session use this pool, whose size is the
+session limit clamped to 6–128. Allow two file
 descriptors per live socket, plus room for HTTP, DNS and open files. The
 bridge coalesces lookups for configured servers for 15 seconds. It limits
 concurrent sign-in and renewal requests to the smaller of the session

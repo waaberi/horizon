@@ -1,7 +1,7 @@
 //! The browser owns one WebSocket for all clones of a connection. Reads and
 //! writes may come from different WASI threads. The host waits only on the
 //! calling worker and never retains a slice after an import returns.
-use horizon_protocol::connection::browser::{Pack, Socket};
+use horizon_protocol::connection::browser::{Pack, Purpose, Socket};
 
 use std::{
     io::{self, ErrorKind},
@@ -14,7 +14,7 @@ use std::{
 
 #[link(wasm_import_module = "horizon_net")]
 unsafe extern "C" {
-    fn connect(host: *const u8, len: usize, port: u32, timeout: u32) -> i32;
+    fn connect(host: *const u8, len: usize, port: u32, timeout: u32, list: u32) -> i32;
     fn pack_open(url: *const u8, len: usize, timeout: u32, size: *mut i32) -> i32;
     fn receive(id: i32, buf: *mut u8, len: usize, timeout: u32) -> i32;
     fn send(id: i32, buf: *const u8, len: usize) -> i32;
@@ -47,9 +47,23 @@ fn result(value: i32) -> io::Result<usize> {
     }
 }
 
-pub fn open(host: &str, port: u16, timeout: Duration) -> io::Result<Arc<dyn Socket>> {
+pub fn open(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    purpose: Purpose,
+) -> io::Result<Arc<dyn Socket>> {
+    let list = matches!(purpose, Purpose::ServerList);
     // SAFETY: host stays readable until connect returns.
-    let id = unsafe { connect(host.as_ptr(), host.len(), port.into(), millis(timeout)) };
+    let id = unsafe {
+        connect(
+            host.as_ptr(),
+            host.len(),
+            port.into(),
+            millis(timeout),
+            list.into(),
+        )
+    };
     result(id)?;
     Ok(Arc::new(Handle {
         id,

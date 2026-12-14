@@ -1208,7 +1208,7 @@ fn older_server(address: &str) -> Option<horizon_protocol::adapter::ServerVersio
     if !older_servers_enabled() {
         return None;
     }
-    let (json, _) = match ping(address, Duration::from_secs(5)) {
+    let (json, _) = match ping_with(address, Duration::from_secs(5), Connection::connect_server) {
         Ok(res) => res,
         Err(e) => {
             log::warn!("older_server ping failed for {address}: {e}");
@@ -2669,10 +2669,18 @@ pub fn ping(
     address: &str,
     timeout: Duration,
 ) -> Result<(serde_json::Value, u128), horizon_protocol::Error> {
+    ping_with(address, timeout, Connection::connect_for_list)
+}
+
+fn ping_with(
+    address: &str,
+    timeout: Duration,
+    connect: impl FnOnce(&str, u16, Duration) -> horizon_protocol::Result<Connection>,
+) -> Result<(serde_json::Value, u128), horizon_protocol::Error> {
     use horizon_protocol::packets::status;
     let (host, port) =
         parse_address(address).ok_or_else(|| horizon_protocol::Error::new("Invalid address"))?;
-    let mut c = Connection::connect_server(&host, port, timeout)?;
+    let mut c = connect(&host, port, timeout)?;
     c.reader.set_read_timeout(Some(timeout))?;
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
@@ -2732,7 +2740,7 @@ fn parse_legacy_status(text: &str) -> Option<LegacyStatus> {
 /// the status handshake with the pre-1.7 ping.
 pub fn ping_legacy(address: &str, timeout: Duration) -> Result<LegacyStatus, String> {
     let (host, port) = parse_address(address).ok_or("Invalid address")?;
-    let mut c = Connection::connect_server(&host, port, timeout).map_err(|e| e.to_string())?;
+    let mut c = Connection::connect_for_list(&host, port, timeout).map_err(|e| e.to_string())?;
     c.reader
         .set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;

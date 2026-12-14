@@ -188,6 +188,12 @@ impl Site {
         assert_eq!(response.status(), 303);
     }
 
+    fn list_request(&self, cookie: &str) -> axum::http::Request<()> {
+        let mut request = self.request(cookie, self.port);
+        *request.uri_mut() = format!("{}&list=true", request.uri()).parse().unwrap();
+        request
+    }
+
     fn request(&self, cookie: &str, port: u16) -> axum::http::Request<()> {
         let mut request = format!(
             "{}/socket?host=127.0.0.1&port={port}",
@@ -399,35 +405,35 @@ async fn socket_requires_same_origin_session_and_explicit_destination() {
 }
 
 #[tokio::test]
-async fn a_busy_server_list_cannot_take_another_players_join_slots() {
+async fn busy_server_lists_leave_room_for_each_players_login_and_version_probe() {
     let server = listen().await;
     let site = Site::invited(server.local_addr().unwrap().port()).await;
     let first = site.sign_in().await;
     let other = site.sign_in().await;
     let mut sockets = Vec::new();
-    for _ in 0..8 {
-        let (socket, _) = connect_async(site.request(&first, site.port))
-            .await
-            .unwrap();
-        sockets.push(socket);
+    // Fill the shared pool before either player joins.
+    for (player, count) in [(&first, 6), (&other, 2)] {
+        for _ in 0..count {
+            sockets.push(connect_async(site.list_request(player)).await.unwrap().0);
+        }
     }
-    let denied = connect_async(site.request(&first, site.port))
-        .await
-        .unwrap_err();
-    assert!(matches!(denied, tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 503));
-    // Even while those sockets are pending and send nothing, another
-    // browser can connect and ping on two separate sockets.
-    for _ in 0..2 {
-        let (socket, _) = connect_async(site.request(&other, site.port))
+    for player in [&other, &first] {
+        for _ in 0..2 {
+            let request = site.request(player, site.port);
+            sockets.push(connect_async(request).await.unwrap().0);
+        }
+        // One player would need to borrow, the other is at the per-player limit.
+        let denied = connect_async(site.request(player, site.port))
             .await
-            .unwrap();
-        sockets.push(socket);
+            .unwrap_err();
+        assert!(
+            matches!(denied, tokio_tungstenite::tungstenite::Error::Http(r) if r.status() == 503)
+        );
     }
     site.sign_out(&first).await;
-    let (socket, _) = connect_async(site.request(&other, site.port))
+    connect_async(site.request(&other, site.port))
         .await
         .unwrap();
-    sockets.push(socket);
 }
 
 fn opening(port: u16, name: &str, protocol: i32) -> [Message; 2] {
@@ -450,9 +456,7 @@ async fn a_legacy_ping_is_one_request_for_the_selected_destination() {
     let site = Site::invited(server.local_addr().unwrap().port()).await;
     let session = site.sign_in().await;
     let request = status::legacy_ping_request("127.0.0.1", site.port);
-    let (mut ws, _) = connect_async(site.request(&session, site.port))
-        .await
-        .unwrap();
+    let (mut ws, _) = connect_async(site.list_request(&session)).await.unwrap();
     let (mut tcp, _) = server.accept().await.unwrap();
     ws.send(Message::Binary(request.clone().into()))
         .await
@@ -473,9 +477,7 @@ async fn a_legacy_ping_is_one_request_for_the_selected_destination() {
     ws.send(Message::Binary(request.into())).await.unwrap();
     assert_eq!(tcp.read(&mut [0; 1]).await.unwrap(), 0);
 
-    let (mut ws, _) = connect_async(site.request(&session, site.port))
-        .await
-        .unwrap();
+    let (mut ws, _) = connect_async(site.list_request(&session)).await.unwrap();
     let (mut tcp, _) = server.accept().await.unwrap();
     let other = status::legacy_ping_request("other.example", site.port);
     ws.send(Message::Binary(other.into())).await.unwrap();
@@ -483,19 +485,22 @@ async fn a_legacy_ping_is_one_request_for_the_selected_destination() {
 }
 
 #[tokio::test]
-async fn a_browser_cannot_log_in_as_another_player() {
+async fn login_requires_a_foreground_socket_and_the_signed_in_name() {
     let server = listen().await;
     let site = Site::invited(server.local_addr().unwrap().port()).await;
     let session = site.sign_in().await;
-    let (mut ws, _) = connect_async(site.request(&session, site.port))
-        .await
-        .unwrap();
-    let (mut tcp, _) = server.accept().await.unwrap();
-    for packet in opening(site.port, "Other", 777) {
-        ws.send(packet).await.unwrap()
+    for (request, name) in [
+        (site.request(&session, site.port), "Other"),
+        (site.list_request(&session), "Alex"),
+    ] {
+        let (mut ws, _) = connect_async(request).await.unwrap();
+        let (mut tcp, _) = server.accept().await.unwrap();
+        for packet in opening(site.port, name, 777) {
+            ws.send(packet).await.unwrap();
+        }
+        assert_eq!(tcp.read(&mut [0; 1]).await.unwrap(), 0);
+        assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
     }
-    assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
-    assert_eq!(tcp.read(&mut [0; 1]).await.unwrap(), 0);
 }
 
 async fn frame_from(tcp: &mut tokio::net::TcpStream) -> Vec<u8> {

@@ -1,6 +1,5 @@
-//! A browser join opens both a login socket and a version probe. Keep room
-//! under the bridge's eight-socket limit even as slow pings time out and
-//! their legacy retries overlap the original sockets.
+//! Limit server-list workers and their Wasm stacks, even during a refresh.
+//! The bridge separately reserves capacity for login and version detection.
 use super::{PingResults, Pings};
 use std::{
     collections::VecDeque,
