@@ -1061,10 +1061,13 @@ impl Items {
             }
         }
         let mut items = Self::load_with(root, &block_for_item, overlay, defaults)?;
+        // States of the same block are adjacent. Keep the last mapping,
+        // as insertion in state order does, without copying it per variant.
         items.block_items = Arc::new(
             facts
                 .states
-                .iter()
+                .chunk_by(|a, b| a.name == b.name)
+                .filter_map(|group| group.last())
                 .map(|state| (state.name.to_string(), state.item.to_string()))
                 .collect(),
         );

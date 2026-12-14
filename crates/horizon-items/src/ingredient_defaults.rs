@@ -114,8 +114,17 @@ pub(super) fn block_items(root: &Path) -> Result<HashMap<String, String>> {
     else {
         return Ok(HashMap::new());
     };
-    let registry: Registry = serde_json::from_reader(std::io::BufReader::new(registry))?;
-    let gameplay: Gameplay = serde_json::from_reader(std::io::BufReader::new(gameplay))?;
+    // A slice lets serde skip fields in place. Reading these tables through
+    // an 8 KiB buffer also costs thousands of round trips to a WASI file worker.
+    // Release the registry's bytes before reading the larger gameplay table.
+    fn decode<T: serde::de::DeserializeOwned>(mut file: fs::File) -> Result<T> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    let registry: Registry = decode(registry)?;
+    let gameplay: Gameplay = decode(gameplay)?;
     registry
         .defaults
         .into_iter()
