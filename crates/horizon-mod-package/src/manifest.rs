@@ -851,6 +851,21 @@ pub struct Package {
     pub icon: Option<crate::icon::Icon>,
     pub layouts: crate::layouts::Layouts,
 }
+
+/// The same byte limit and UTF-8 checks apply to folders, archives and diagnostics.
+fn read_manifest(reader: Result<impl Read, impl fmt::Display>) -> Result<String, String> {
+    let mut text = String::new();
+    reader
+        .map_err(|e| format!("{MANIFEST}: {e}"))?
+        .take(MAX_MANIFEST + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{MANIFEST}: {e}"))?;
+    if text.len() as u64 > MAX_MANIFEST {
+        return Err(format!("{MANIFEST}: over {} MiB", MAX_MANIFEST >> 20));
+    }
+    Ok(text)
+}
+
 impl Package {
     /// The kind of this validated package, independent of its install folder.
     pub fn is_native(&self) -> bool {
@@ -954,16 +969,7 @@ impl Package {
             for (name, _) in crate::content::folder_files(path)? {
                 check_folder_file(path, &name)?;
             }
-            let mut text = String::new();
-            std::fs::File::open(path.join(MANIFEST))
-                .map_err(|e| format!("{MANIFEST}: {e}"))?
-                .take(MAX_MANIFEST + 1)
-                .read_to_string(&mut text)
-                .map_err(|e| format!("{MANIFEST}: {e}"))?;
-            if text.len() as u64 > MAX_MANIFEST {
-                return Err(format!("{MANIFEST}: over {} MiB", MAX_MANIFEST >> 20));
-            }
-            text
+            read_manifest(std::fs::File::open(path.join(MANIFEST)))?
         } else {
             if !metadata.is_file() {
                 return Err(format!(
@@ -1017,6 +1023,21 @@ impl Package {
     pub(crate) fn open_zip(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         zip::ZipArchive::new(file).map_err(|e| e.to_string())
+    }
+
+    /// Recover the manifest identity for a player-visible refusal even if package
+    /// validation failed. Never inspect the rest of a refused package here.
+    pub(crate) fn refused_id(path: &Path) -> Option<String> {
+        let text = if path.is_dir() {
+            read_manifest(std::fs::File::open(path.join(MANIFEST)))
+        } else {
+            let mut zip = Self::open_zip(path).ok()?;
+            read_manifest(zip.by_name(MANIFEST))
+        }
+        .ok()?;
+        let manifest: toml::Table = toml::from_str(&text).ok()?;
+        let id = manifest.get("id")?.as_str()?;
+        valid_mod_id(id).then(|| id.to_owned())
     }
 
     /// Read and validate an archive, including all selected source and resource entries.
@@ -1100,15 +1121,7 @@ impl Package {
                 icon = Some(crate::icon::Icon::parse(bytes)?);
             }
         }
-        let mut toml = String::new();
-        zip.by_name(MANIFEST)
-            .map_err(|e| format!("{MANIFEST}: {e}"))?
-            .take(MAX_MANIFEST + 1)
-            .read_to_string(&mut toml)
-            .map_err(|e| format!("{MANIFEST}: {e}"))?;
-        if toml.len() as u64 > MAX_MANIFEST {
-            return Err(format!("{MANIFEST}: over {} MiB", MAX_MANIFEST >> 20));
-        }
+        let toml = read_manifest(zip.by_name(MANIFEST))?;
         let mut package = Self::from_parts(&toml, rules, icon, has_cargo, has_source, has_wasm)?;
         if uses && package.manifest.native.is_none() && package.manifest.wasm.is_none() {
             return Err(format!("a content mod has no code, so no {USES_FILE}"));

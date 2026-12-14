@@ -52,7 +52,7 @@ impl StartupPackages {
     ) -> impl Iterator<Item = (String, String)> + 'a {
         paths.iter().filter_map(|path| {
             let error = self.get(path)?.err()?;
-            Some((refused_id(path)?, error.to_owned()))
+            Some((Package::refused_id(path)?, error.to_owned()))
         })
     }
 }
@@ -105,38 +105,9 @@ pub fn package_errors(paths: impl IntoIterator<Item = PathBuf>) -> Vec<(String, 
         .into_iter()
         .filter_map(|path| {
             let error = Package::read(&path).err()?;
-            Some((refused_id(&path)?, error))
+            Some((Package::refused_id(&path)?, error))
         })
         .collect()
-}
-
-#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
-fn refused_id(path: &Path) -> Option<String> {
-    use std::io::Read;
-
-    let limit = crate::manifest::MAX_MANIFEST + 1;
-    let mut text = String::new();
-    if path.is_dir() {
-        std::fs::File::open(path.join(crate::manifest::MANIFEST))
-            .ok()?
-            .take(limit)
-            .read_to_string(&mut text)
-            .ok()?;
-    } else {
-        let mut zip = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
-        zip.by_name(crate::manifest::MANIFEST)
-            .ok()?
-            .take(limit)
-            .read_to_string(&mut text)
-            .ok()?;
-    }
-    if text.len() as u64 > crate::manifest::MAX_MANIFEST {
-        return None;
-    }
-    // Invalid manifests still need an identity for the player-visible refusal.
-    let manifest: toml::Table = toml::from_str(&text).ok()?;
-    let id = manifest.get("id")?.as_str()?;
-    crate::manifest::valid_mod_id(id).then(|| id.to_owned())
 }
 
 #[cfg(test)]
