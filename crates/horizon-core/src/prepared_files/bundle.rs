@@ -1,6 +1,6 @@
 //! The browser already has the prepared files in a shared byte buffer. Index
 //! them once in shared WASM memory so reading one does not park a game thread.
-use super::{Arc, Entry, Path, PathBuf, PreparedFiles, Source};
+use super::{Arc, Entry, Offset, Path, PathBuf, PreparedFiles, Source};
 use std::sync::OnceLock;
 
 static BUNDLE: OnceLock<Arc<PreparedFiles>> = OnceLock::new();
@@ -19,7 +19,8 @@ pub fn install(root: PathBuf, index: &[u8], copy: fn(usize, &mut [u8])) {
             names.push_str(&name);
             Entry {
                 name: (start as u32, name.len() as u32),
-                data: (offset.map_or(u64::MAX, u64::from), len.into()),
+                offset: offset.map_or(Offset::Deferred, |pos| Offset::Packed(pos.into())),
+                len: len.into(),
             }
         })
         .collect();
@@ -31,7 +32,7 @@ pub fn install(root: PathBuf, index: &[u8], copy: fn(usize, &mut [u8])) {
     assert!(BUNDLE.set(Arc::new(files)).is_ok(), "one resource mount");
 }
 
-fn mounted() -> Option<(&'static Path, &'static Arc<PreparedFiles>)> {
+pub(super) fn mounted() -> Option<(&'static Path, &'static Arc<PreparedFiles>)> {
     let files = BUNDLE.get()?;
     let Source::Bundle { root, .. } = &files.source else {
         unreachable!()
@@ -44,24 +45,19 @@ pub(super) fn open(root: &Path) -> Option<Arc<PreparedFiles>> {
     (root == mount).then(|| files.clone())
 }
 
-/// Check even on-demand media without opening it and triggering a download.
-pub fn contains(path: &Path) -> Option<bool> {
-    let (mount, files) = mounted()?;
-    let name = path.strip_prefix(mount).ok()?.to_str()?;
-    Some(files.read_head(name, 0).is_some())
-}
-
 /// List a directory layer, including deferred media, without walking WASI.
 /// Paths outside the mount (user packs, saves) keep their filesystem semantics.
 pub fn list(root: &Path, dir: &Path) -> Option<Vec<String>> {
     let (mount, files) = mounted()?;
     let relative = dir.strip_prefix(root).ok()?.to_str()?;
+    #[cfg(windows)]
+    let relative = &relative.replace('\\', "/");
     let mut prefix = root
         .strip_prefix(mount)
         .ok()?
         .to_str()?
-        .trim_end_matches('/')
-        .to_owned();
+        .trim_end_matches(std::path::MAIN_SEPARATOR)
+        .replace(std::path::MAIN_SEPARATOR, "/");
     if !prefix.is_empty() {
         prefix.push('/');
     }

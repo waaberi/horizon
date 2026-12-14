@@ -59,7 +59,15 @@ fn holds_folder(dir: &str) -> bool {
 
 struct Entry {
     name: (u32, u32),
-    data: (u64, u64),
+    offset: Offset,
+    len: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Offset {
+    Packed(u64),
+    #[cfg(any(target_os = "wasi", test))]
+    Deferred,
 }
 
 enum Source {
@@ -82,6 +90,13 @@ impl PreparedFiles {
     fn name(&self, entry: &Entry) -> &str {
         &self.names[entry.name.0 as usize..][..entry.name.1 as usize]
     }
+    fn entry(&self, name: &str) -> Option<&Entry> {
+        let i = self
+            .entries
+            .binary_search_by(|e| self.name(e).cmp(name))
+            .ok()?;
+        Some(&self.entries[i])
+    }
     /// The bytes of `name` (`/`-separated, from the root); `None` when this
     /// doesn't hold it (read it from the folder).
     pub fn read(&self, name: &str) -> Option<io::Result<Vec<u8>>> {
@@ -89,29 +104,28 @@ impl PreparedFiles {
     }
     /// At most the first `max` bytes of `name`, as [`PreparedFiles::read`].
     pub fn read_head(&self, name: &str, max: u64) -> Option<io::Result<Vec<u8>>> {
-        let i = self
-            .entries
-            .binary_search_by(|e| self.name(e).cmp(name))
-            .ok()?;
-        let (offset, len) = self.entries[i].data;
-        let mut bytes = vec![0; len.min(max) as usize];
-        match &self.source {
-            Source::Disk(file) => Some(read_at(file, &mut bytes, offset).map(|()| bytes)),
-            #[cfg(any(target_os = "wasi", test))]
-            Source::Bundle { root, copy } => {
-                if !bytes.is_empty() {
-                    if offset == u64::MAX {
-                        // A separately downloaded file, e.g. a non-English locale.
-                        return Some(File::open(root.join(name)).and_then(|mut f| {
-                            f.read_exact(&mut bytes)?;
-                            Ok(bytes)
-                        }));
-                    }
-                    copy(offset as usize, &mut bytes);
-                }
-                Some(Ok(bytes))
-            }
+        let entry = self.entry(name)?;
+        let mut bytes = vec![0; entry.len.min(max) as usize];
+        if bytes.is_empty() {
+            return Some(Ok(bytes));
         }
+        let result = match (&self.source, entry.offset) {
+            (Source::Disk(file), Offset::Packed(offset)) => read_at(file, &mut bytes, offset),
+            #[cfg(any(target_os = "wasi", test))]
+            (Source::Bundle { copy, .. }, Offset::Packed(offset)) => {
+                copy(offset as usize, &mut bytes);
+                Ok(())
+            }
+            #[cfg(any(target_os = "wasi", test))]
+            (Source::Bundle { root, .. }, Offset::Deferred) => {
+                File::open(root.join(name)).and_then(|mut file| file.read_exact(&mut bytes))
+            }
+            #[cfg(any(target_os = "wasi", test))]
+            (Source::Disk(_), Offset::Deferred) => {
+                unreachable!("disk entries always have an offset")
+            }
+        };
+        Some(result.map(|()| bytes))
     }
     /// The files under `dir` (`/`-separated, from the root) and its
     /// subfolders, in name order, by their names from the root; `None` when
@@ -178,7 +192,8 @@ impl PreparedFiles {
                 };
                 Entry {
                     name: (at(0, 4) as u32, at(4, 4) as u32),
-                    data: (at(8, 8), at(16, 8)),
+                    offset: Offset::Packed(at(8, 8)),
+                    len: at(16, 8),
                 }
             })
             .collect();
@@ -192,11 +207,11 @@ impl PreparedFiles {
         for e in files.entries.iter() {
             let (at, len) = (e.name.0 as usize, e.name.1 as usize);
             let name = files.names.get(at..at + len);
-            let in_file = e
-                .data
-                .0
-                .checked_add(e.data.1)
-                .is_some_and(|end| end <= size);
+            let in_file = match e.offset {
+                Offset::Packed(offset) => offset.checked_add(e.len).is_some_and(|end| end <= size),
+                #[cfg(any(target_os = "wasi", test))]
+                Offset::Deferred => false,
+            };
             if name.is_none_or(|n| last.is_some_and(|l| l >= n)) || !in_file {
                 return Ok(None);
             }
@@ -249,17 +264,41 @@ pub fn find(path: &Path) -> Option<(Arc<PreparedFiles>, String)> {
     })
 }
 
+/// The browser index covers its entire resource tree, including sounds and
+/// top-level tables. A disk pack owns only its prepared subset.
+fn lookup<T>(path: &Path, get: impl FnOnce(&PreparedFiles, &str) -> T) -> Option<T> {
+    #[cfg(any(target_os = "wasi", test))]
+    if let Some((root, files)) = bundle::mounted()
+        && let Ok(relative) = path.strip_prefix(root)
+    {
+        let name = relative.to_str()?;
+        #[cfg(windows)]
+        let name = &name.replace('\\', "/");
+        return Some(get(files, name));
+    }
+    let (files, name) = find(path)?;
+    holds_file(&name).then(|| get(&files, &name))
+}
+
+/// Check a resource without opening a file or downloading on-demand media.
+pub fn is_file(path: &Path) -> bool {
+    lookup(path, |files, name| files.entry(name).is_some()).unwrap_or_else(|| path.is_file())
+}
+
+fn read_prepared(path: &Path, max: u64) -> Option<io::Result<Vec<u8>>> {
+    lookup(path, |files, name| {
+        files
+            .read_head(name, max)
+            .unwrap_or_else(|| Err(io::ErrorKind::NotFound.into()))
+    })
+}
+
 /// `path`'s bytes: from its prepared root's data file when that holds it,
 /// where a file the data file doesn't have is missing (`NotFound`, without
 /// asking the disk: a texture's `.mcmeta` or LabPBR maps, mostly absent);
 /// else from the disk.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
-    match find(path) {
-        Some((files, rel)) if holds_file(&rel) => files
-            .read(&rel)
-            .unwrap_or_else(|| Err(io::ErrorKind::NotFound.into())),
-        _ => fs::read(path),
-    }
+    read_prepared(path, u64::MAX).unwrap_or_else(|| fs::read(path))
 }
 
 /// The files under `dir` (a folder of a prepared root) and its subfolders, as
@@ -280,16 +319,11 @@ pub fn files_under(dir: &Path) -> Option<Vec<String>> {
 /// At most the first `max` bytes of `path`, from where [`read`] takes them:
 /// a header, without reading the whole file.
 pub fn read_head(path: &Path, max: u64) -> io::Result<Vec<u8>> {
-    match find(path) {
-        Some((files, rel)) if holds_file(&rel) => files
-            .read_head(&rel, max)
-            .unwrap_or_else(|| Err(io::ErrorKind::NotFound.into())),
-        _ => {
-            let mut bytes = Vec::new();
-            io::Read::read_to_end(&mut io::Read::take(File::open(path)?, max), &mut bytes)?;
-            Ok(bytes)
-        }
-    }
+    read_prepared(path, max).unwrap_or_else(|| {
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut io::Read::take(File::open(path)?, max), &mut bytes)?;
+        Ok(bytes)
+    })
 }
 
 /// [`read`] as UTF-8 text.
@@ -541,9 +575,11 @@ mod tests {
                 ["data/test/recipes/a.json",3,2],
                 ["assets/minecraft/lang/fr_ca.json",null,4],
                 ["assets/minecraft/sounds.json",0,3],
-                ["assets/empty",5,0]
+                ["assets/empty",5,0],
+                ["assets/minecraft/sounds/click.ogg",5,4],
+                ["facts.json",3,2]
             ]"#,
-            |start, out| out.copy_from_slice(&b"[1]{}"[start..start + out.len()]),
+            |start, out| out.copy_from_slice(&b"[1]{}OggS"[start..start + out.len()]),
         );
         assert_eq!(read(&root.join("data/test/recipes/a.json")).unwrap(), b"{}");
         assert_eq!(
@@ -555,13 +591,14 @@ mod tests {
         assert_eq!(read_head(&locale, 2).unwrap(), b"la");
         assert_eq!(
             bundle::list(&assets, &sounds).unwrap(),
-            ["minecraft/sounds/ambient/cave1.ogg"]
+            [
+                "minecraft/sounds/ambient/cave1.ogg",
+                "minecraft/sounds/click.ogg"
+            ]
         );
-        assert_eq!(
-            bundle::contains(&sounds.join("ambient/cave1.ogg")),
-            Some(true)
-        );
-        assert_eq!(bundle::contains(&assets.join("missing")), Some(false));
+        assert!(is_file(&sounds.join("ambient/cave1.ogg")));
+        assert!(!is_file(&assets.join("missing")));
+        assert_eq!(read(&sounds.join("click.ogg")).unwrap(), b"OggS");
         assert_eq!(bundle::list(root.parent().unwrap(), &root), None);
         assert_eq!(read(&root.join("facts.json")).unwrap(), b"{}");
         fs::remove_dir_all(root).unwrap();

@@ -556,18 +556,7 @@ impl ResourceSource {
             return false;
         }
         match self.0.as_ref() {
-            Storage::Directory(root, _) => {
-                let path = root.join(name);
-                #[cfg(target_os = "wasi")]
-                if let Some(found) = horizon_core::prepared_files::bundle::contains(&path) {
-                    return found;
-                }
-                if horizon_core::prepared_files::find(&path).is_some() {
-                    horizon_core::prepared_files::read_head(&path, 0).is_ok()
-                } else {
-                    path.is_file()
-                }
-            }
+            Storage::Directory(root, _) => horizon_core::prepared_files::is_file(&root.join(name)),
             #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             Storage::Archive(archive) => archive.contains(name),
             Storage::Prefix { source, prefix } => source.contains(&format!("{prefix}{name}")),
