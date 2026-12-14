@@ -93,8 +93,8 @@ use loading_window::{
     build_renderer, loading_frame, loading_renderer, prepare_renderer_textures, start_game,
 };
 use resource_loader::{
-    EntityModels, GameCpuResources, Loaded, LoaderMsg, PendingWorldEntry, WindowResources,
-    WorldRestLoader, run_loading, write_report,
+    EntityModels, GameCpuResources, GamePreparation, Loaded, LoaderMsg, PendingWorldEntry,
+    WindowResources, WorldRestLoader, run_loading, write_report,
 };
 use window_handler::ClientQuit;
 // `Action` here is the title screen's buttons (`title::Action`).
@@ -12653,9 +12653,8 @@ pub(crate) fn run_with(
         started,
         loaded.rest_loader,
         None,
-        None,
+        loaded.game_cpu,
         std::mem::take(&mut loaded.client_applies),
-        loaded.entity_models,
     )?;
     if let Some(mut game) = game {
         // Minecraft.onGameLoadFinished: a start that made it this far is clean.

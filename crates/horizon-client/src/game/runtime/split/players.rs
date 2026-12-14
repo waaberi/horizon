@@ -237,7 +237,10 @@ impl Split<'_> {
         }
         let mut taken = self.others_taken();
         let options = &self.host.options;
-        taken.insert(0, self.p1_name.get(Instant::now(), || options.player_name()));
+        taken.insert(
+            0,
+            self.p1_name.get(Instant::now(), || options.player_name()),
+        );
         for g in self.guests.iter_mut().filter(|g| on_profiles(&g.game)) {
             g.game.ui.options.split_profiles.taken = taken.clone();
         }
@@ -516,11 +519,10 @@ impl Split<'_> {
                 Instant::now(),
                 None,
                 Some(settings),
-                None,
+                GamePreparation::OnStart(None),
                 // The split guest shares P1's already-applied client reload
                 // listeners; it stages none of its own.
                 Vec::new(),
-                None,
             )
         })?;
         guest.renderer = Some(build_renderer(

@@ -320,11 +320,10 @@ pub(super) fn start_game<'a>(
     started: Instant,
     rest_loader: Option<WorldRestLoader>,
     settings: Option<Settings>,
-    prepared: Option<GameCpuResources>,
+    preparation: GamePreparation,
     client_applies: Vec<client_reload::PreparedClientReload>,
-    entity_models: Option<Arc<horizon_client::mobs::EntityModelDocument>>,
 ) -> Result<Option<Game<'a>>> {
-    let handoff = prepared.is_some();
+    let handoff = matches!(preparation, GamePreparation::Ready(_));
     let mut settings = match settings {
         Some(settings) => settings,
         None => Settings::load(&Game::options_path()),
@@ -333,20 +332,18 @@ pub(super) fn start_game<'a>(
     if let Some(d) = options.distance_override {
         settings.render_distance = d;
     }
-    // A synchronous launch has no handoff worker: build its CPU resources
-    // here, from the same entity-model document the rest worker read.
-    let prepared = match prepared {
-        Some(prepared) => Some(prepared),
-        None => Some(GameCpuResources::load(
+    let prepared = match preparation {
+        GamePreparation::Ready(prepared) => *prepared,
+        GamePreparation::OnStart(entity_models) => GameCpuResources::load(
             &horizon_assets::resource_source::ResourceRoot::new(
                 options.resources.clone(),
                 packs::cache_dir(),
                 pack.source.clone(),
             ),
-            entity_models.as_deref(),
-        )?),
+            entity_models.as_ref(),
+        )?,
     };
-    let mut game = Game::new(res, pack, gui, options, settings, audio, prepared)?;
+    let mut game = Game::new(res, pack, gui, options, settings, audio, Some(prepared))?;
     // `new DebugRenderer()` refreshes its list.
     game.refresh_debug_renderers();
     game.rest_loader = rest_loader;

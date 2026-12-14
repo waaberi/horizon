@@ -28,7 +28,7 @@
 //! the controllers). The player in seat N takes `horizon-ctl` on P1's socket path + "N".
 
 use super::{
-    Game, UiResources, build_renderer,
+    Game, GamePreparation, UiResources, build_renderer,
     pad::{PadId, PadRouter},
     start_game,
 };

@@ -902,7 +902,8 @@ fn client_startup_finishes_configs_before_the_first_runtime_callback() {
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
             use crate::game::{
-                Audio, UiResources, native_entity_refs::tests::with_client_game, start_game,
+                Audio, GamePreparation, UiResources, native_entity_refs::tests::with_client_game,
+                start_game,
             };
             use mod_api::__private::{ModPhase, PhaseOwner};
             use mod_api::{
@@ -989,9 +990,8 @@ fn client_startup_finishes_configs_before_the_first_runtime_callback() {
                             Instant::now(),
                             None,
                             Some(game.settings.clone()),
-                            None,
+                            GamePreparation::OnStart(None),
                             Vec::new(),
-                            None,
                         )
                         .unwrap()
                         .unwrap();

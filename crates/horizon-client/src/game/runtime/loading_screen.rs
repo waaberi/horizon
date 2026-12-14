@@ -431,7 +431,6 @@ impl Loading {
             Some(self.settings.clone()),
             loaded.game_cpu,
             std::mem::take(&mut loaded.client_applies),
-            loaded.entity_models,
         )?
         else {
             return Ok(None);

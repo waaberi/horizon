@@ -176,12 +176,16 @@ pub(super) struct WindowResources {
     pub(super) language: horizon_client::lang::Language,
 }
 
+/// Only a synchronous start still needs the model document. Once the worker
+/// has built the tables, it can release the parsed JSON off the render thread.
+pub(super) enum GamePreparation {
+    Ready(Box<GameCpuResources>),
+    OnStart(Option<horizon_client::mobs::EntityModelDocument>),
+}
+
 /// The data the background loader produces for `Game::new`.
 pub(super) struct Loaded {
-    pub(super) game_cpu: Option<GameCpuResources>,
-    /// The one parsed `entity-models.json`, for the handoff `Game::new` does
-    /// itself on the synchronous launch.
-    pub(super) entity_models: Option<Arc<horizon_client::mobs::EntityModelDocument>>,
+    pub(super) game_cpu: GamePreparation,
     pub(super) window: Option<WindowResources>,
     pub(super) root: PathBuf,
     pub(super) pack_error: Option<String>,

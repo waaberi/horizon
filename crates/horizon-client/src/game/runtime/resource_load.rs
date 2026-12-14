@@ -140,7 +140,7 @@ impl<'scope, T: Send + 'scope> Step<'scope, T> {
 /// `load_resources` binds them into the pack tables and `WorldCore`.
 pub(super) struct CoreTables {
     pub(super) item_data: Arc<horizon_world::item_defaults::ItemData>,
-    pub(super) entity_models: Option<Arc<horizon_client::mobs::EntityModelDocument>>,
+    pub(super) entity_models: Option<horizon_client::mobs::EntityModelDocument>,
     pub(super) item_defaults: Arc<horizon_world::item_defaults::ItemDefaults>,
     pub(super) assets: Assets,
     pub(super) render: RenderAssets,
@@ -206,7 +206,7 @@ pub(super) fn load_core(
         });
         let assets = startup::time("core.assets", || Assets::load(root));
         let models = models.map(|m| m.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
-        let entity_models = entity_models.and_then(|step| step.join()).map(Arc::new);
+        let entity_models = entity_models.and_then(|step| step.join());
         (assets, models, entity_models)
     });
     let assets = match assets {
@@ -217,7 +217,7 @@ pub(super) fn load_core(
     let item_data =
         Arc::new(mods::load_item_data(root, role, load_role.owning).map_err(|e| e.to_string())?);
     let registry = assets.registry;
-    let entity_models_for_render = entity_models.clone();
+    let entity_models_for_render = entity_models.as_ref();
     let (render, gameplay, visibility, biomes, environment, collision) = std::thread::scope(
         |scope| {
             let assets = &assets;
@@ -246,7 +246,7 @@ pub(super) fn load_core(
                         horizon_client::item_render::ItemRenderer::load_for_server(
                             resources, library, item_data,
                         )
-                    } else if let Some(document) = entity_models_for_render.as_deref() {
+                    } else if let Some(document) = entity_models_for_render {
                         horizon_client::item_render::ItemRenderer::load_with_library_and_entity_models(
                             resources, library, document, item_data,
                         )
@@ -354,8 +354,7 @@ pub(super) fn gameplay_tables(
             // Stamps of the sources before they are read, so the background
             // snapshot store can skip its write if they change under the
             // load (metadata only; the hash stays on the store's thread).
-            let stamps_before =
-                horizon_world::level::data::snapshots::source_stamps(root).ok();
+            let stamps_before = horizon_world::level::data::snapshots::source_stamps(root).ok();
             // Read whole, then parsed from the buffer: `serde_json::from_reader`
             // pulls through a `BufReader` and is measurably slower on a file this
             // size than one read plus `from_slice`, which is how `BlockFacts` next
@@ -823,7 +822,7 @@ pub(super) fn load_resources(
                     &resources,
                     &assets,
                     behaviour_sources.as_ref(),
-                    entity_models.as_deref(),
+                    entity_models.as_ref(),
                     item_defaults.as_ref(),
                     visibility,
                     &progress,
@@ -853,7 +852,7 @@ pub(super) fn load_resources(
             &resources,
             &assets,
             behaviour_sources.as_ref(),
-            entity_models.as_deref(),
+            entity_models.as_ref(),
             item_defaults.as_ref(),
             visibility,
             progress,
@@ -882,7 +881,7 @@ pub(super) fn load_resources(
                 })
             });
             let game_cpu = startup::time("handoff.game_cpu", || {
-                GameCpuResources::load(&resolved, entity_models.as_deref())
+                GameCpuResources::load(&resolved, entity_models.as_ref())
             });
             (game_cpu, textures.map(|textures| textures.join()))
         });
@@ -899,9 +898,9 @@ pub(super) fn load_resources(
             "Horizon: handoff CPU resources prepared on worker in {} ms",
             prepared_at.elapsed().as_millis()
         );
-        (Some(game_cpu), renderer_cpu)
+        (GamePreparation::Ready(Box::new(game_cpu)), renderer_cpu)
     } else {
-        (None, None)
+        (GamePreparation::OnStart(entity_models), None)
     };
     // The client reload listeners register once before any prepare runs (no
     // game exists yet) and prepare here beside the rest of the load, against
@@ -925,7 +924,6 @@ pub(super) fn load_resources(
     };
     Ok(Loaded {
         game_cpu,
-        entity_models,
         window: renderer_cpu.map(|textures| WindowResources {
             textures,
             sounds: horizon_client::sound_events::SoundRegistry::load(&pack.source),
@@ -988,8 +986,9 @@ pub(super) fn prepare_caches(
     vanilla_root: PathBuf,
     started: Instant,
 ) -> Result<()> {
-    let selected_root = packs::startup_root(&vanilla_root, &settings.resource_packs, &[], &options.mods)
-        .or_else(|_| mods::content_root(&vanilla_root, &options.mods))?;
+    let selected_root =
+        packs::startup_root(&vanilla_root, &settings.resource_packs, &[], &options.mods)
+            .or_else(|_| mods::content_root(&vanilla_root, &options.mods))?;
     let loaded = load_resources(
         selected_root,
         pack_finders::data_packs(&options.mods),
