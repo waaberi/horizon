@@ -226,26 +226,9 @@ pub(super) fn source_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
     .map(|relative| root.join(relative))
     .collect();
     paths.extend(crate::tag_layers::paths(root, "fluid")?);
-    // The item tags the loader resolves (nested tag files included), like
-    // the fluid ones. A root without them resolves none, so a missing
-    // folder contributes no files instead of failing the digest.
-    let item_dir = root.join("data/minecraft/tags/item");
-    if item_dir.is_dir() {
-        let mut items = Vec::new();
-        let mut pending = vec![item_dir];
-        while let Some(dir) = pending.pop() {
-            for entry in fs::read_dir(&dir)? {
-                let path = entry?.path();
-                if path.is_dir() {
-                    pending.push(path);
-                } else {
-                    items.push(path);
-                }
-            }
-        }
-        items.sort();
-        paths.extend(items);
-    }
+    let mut items = item_tag_files(&root.join("data/minecraft/tags/item"))?;
+    items.sort();
+    paths.extend(items);
     Ok(paths)
 }
 
@@ -254,6 +237,10 @@ fn path_stamps(paths: &[PathBuf]) -> io::Result<SourceStamps> {
     paths
         .iter()
         .map(|path| {
+            if let Some(file) = prepared_files::mounted(path) {
+                let size = file.file_size().ok_or(io::ErrorKind::NotFound)?;
+                return Ok((path.clone(), size, None));
+            }
             let meta = fs::metadata(path)?;
             Ok((path.clone(), meta.len(), meta.modified().ok()))
         })
@@ -300,7 +287,7 @@ fn hash_file(hasher: &mut Sha256, root: &Path, path: &Path) -> io::Result<()> {
             .collect::<Vec<_>>()
             .join("/"),
     );
-    let bytes = fs::read(path)?;
+    let bytes = prepared_files::read_source(path)?;
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(hash_contents(&bytes));
     Ok(())

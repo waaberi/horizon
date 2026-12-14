@@ -155,6 +155,9 @@ fn prepared(dir: &Path) -> Option<Vec<File>> {
 /// The namespace folders under a `data` folder, sorted: those on the disk and
 /// those a prepared root holds only in its data file.
 pub fn namespaces(data: &Path) -> Vec<String> {
+    if let Some(mount) = horizon_core::prepared_files::mounted(data) {
+        return mount.subfolders();
+    }
     let mut out: Vec<String> = fs::read_dir(data)
         .into_iter()
         .flatten()

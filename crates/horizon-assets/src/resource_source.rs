@@ -3,6 +3,7 @@
 //! Diverges from upstream: asset and passive jar-data layers share this source.
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 use crate::zip::Zip;
+use horizon_core::prepared_files;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
@@ -11,6 +12,12 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+fn bytes_fingerprint(bytes: &[u8]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    bytes.hash(&mut hash);
+    hash.finish()
+}
 
 /// File identity/change stamps for resource-cache keys, following symlinks.
 pub(crate) fn metadata_fingerprint(metadata: &fs::Metadata) -> io::Result<u64> {
@@ -261,11 +268,6 @@ fn prefix_inside(prefix: &str) -> bool {
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, active: &mut BTreeSet<PathBuf>) {
-    #[cfg(target_os = "wasi")]
-    if let Some(files) = horizon_core::prepared_files::bundle::list(root, dir) {
-        out.extend(files.into_iter().filter(|name| stays_inside(name)));
-        return;
-    }
     let Ok(canonical) = fs::canonicalize(dir) else {
         return;
     };
@@ -314,7 +316,11 @@ impl ResourceSource {
             return Vec::new();
         }
         if let Storage::Directory(root, _) = self.0.as_ref() {
-            let mut names: Vec<_> = fs::read_dir(root.join(top))
+            let dir = root.join(top);
+            if let Some(mount) = prepared_files::mounted(&dir) {
+                return mount.subfolders();
+            }
+            let mut names: Vec<_> = fs::read_dir(dir)
                 .into_iter()
                 .flatten()
                 .flatten()
@@ -445,7 +451,7 @@ impl ResourceSource {
             ));
         }
         match self.0.as_ref() {
-            Storage::Directory(root, _) => horizon_core::prepared_files::read(&root.join(name)),
+            Storage::Directory(root, _) => prepared_files::read(&root.join(name)),
             #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             Storage::Archive(archive) => archive.read(name),
             Storage::Prefix { source, prefix } => source.read(&format!("{prefix}{name}")),
@@ -508,11 +514,9 @@ impl ResourceSource {
                 .layer_of(name)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))?
                 .copy_to(name, out, budget),
-            Storage::Directory(root, _) => copy_resource_bytes(
-                &horizon_core::prepared_files::read(&root.join(name))?,
-                out,
-                budget,
-            ),
+            Storage::Directory(root, _) => {
+                copy_resource_bytes(&prepared_files::read(&root.join(name))?, out, budget)
+            }
         }
     }
     pub fn read_to_string(&self, name: &str) -> io::Result<String> {
@@ -528,9 +532,7 @@ impl ResourceSource {
             ));
         }
         match self.0.as_ref() {
-            Storage::Directory(root, _) => {
-                horizon_core::prepared_files::read_head(&root.join(name), max)
-            }
+            Storage::Directory(root, _) => prepared_files::read_head(&root.join(name), max),
             #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             Storage::Archive(archive) => archive.read_head(name, max),
             Storage::Prefix { source, prefix } => source.read_head(&format!("{prefix}{name}"), max),
@@ -556,7 +558,7 @@ impl ResourceSource {
             return false;
         }
         match self.0.as_ref() {
-            Storage::Directory(root, _) => horizon_core::prepared_files::is_file(&root.join(name)),
+            Storage::Directory(root, _) => prepared_files::is_file(&root.join(name)),
             #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             Storage::Archive(archive) => archive.contains(name),
             Storage::Prefix { source, prefix } => source.contains(&format!("{prefix}{name}")),
@@ -578,7 +580,7 @@ impl ResourceSource {
         }
         let bytes = match self.0.as_ref() {
             Storage::Directory(root, _) => {
-                horizon_core::prepared_files::read_head(&root.join(name), max.saturating_add(1))?
+                prepared_files::read_head(&root.join(name), max.saturating_add(1))?
             }
             #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             Storage::Archive(archive) => return archive.read_limited(name, max),
@@ -622,6 +624,11 @@ impl ResourceSource {
         }
         match self.0.as_ref() {
             Storage::Directory(root, _) => {
+                if let Some(mount) = prepared_files::mounted(root) {
+                    let mut names = mount.list(prefix);
+                    names.retain(|name| stays_inside(name));
+                    return names;
+                }
                 let mut out = Vec::new();
                 let directory = if prefix.ends_with('/') || prefix.is_empty() {
                     prefix
@@ -662,16 +669,11 @@ impl ResourceSource {
             return Vec::new();
         }
         match self.0.as_ref() {
-            Storage::Directory(root, _) => {
-                let Ok(entries) = fs::read_dir(root.join(top)) else {
-                    return Vec::new();
-                };
-                let mut namespaces: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
-                namespaces.sort();
+            Storage::Directory(..) => {
                 let mut out = Vec::new();
-                for namespace in namespaces {
+                for namespace in self.namespaces(top) {
                     for kind in kinds {
-                        walk(root, &namespace.join(kind), &mut out, &mut BTreeSet::new());
+                        out.extend(self.list(&format!("{top}/{namespace}/{kind}/")));
                     }
                 }
                 out.sort();
@@ -716,7 +718,13 @@ impl ResourceSource {
     fn file_fingerprint(&self, name: &str, archives: &mut HashMap<usize, u64>) -> Option<u64> {
         match self.0.as_ref() {
             Storage::Directory(root, _) => {
-                metadata_fingerprint(&fs::metadata(root.join(name)).ok()?).ok()
+                let path = root.join(name);
+                // The mount has no modification times. Equal-size replacements
+                // across launches must invalidate the persistent sprite cache.
+                if let Some(file) = prepared_files::mounted(&path) {
+                    return Some(bytes_fingerprint(&file.packed_bytes()?));
+                }
+                metadata_fingerprint(&fs::metadata(path).ok()?).ok()
             }
             #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             Storage::Archive(archive) => {
@@ -739,11 +747,7 @@ impl ResourceSource {
             }
             Storage::Index(files, _) => match &files.get(name)?.0 {
                 ResourceStorage::File { source, name } => source.file_fingerprint(name, archives),
-                ResourceStorage::Bytes(bytes) => {
-                    let mut hash = DefaultHasher::new();
-                    bytes.hash(&mut hash);
-                    Some(hash.finish())
-                }
+                ResourceStorage::Bytes(bytes) => Some(bytes_fingerprint(bytes)),
             },
             Storage::Overlaid(_) => self.layer_of(name)?.file_fingerprint(name, archives),
         }
@@ -1017,7 +1021,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, bytes).unwrap();
         }
-        horizon_core::prepared_files::write(&fixture.0).unwrap();
+        prepared_files::write(&fixture.0).unwrap();
         fs::write(
             fixture.0.join("assets/demo/textures/added.png"),
             b"not prepared",

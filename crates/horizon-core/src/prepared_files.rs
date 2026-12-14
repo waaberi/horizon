@@ -104,10 +104,12 @@ impl PreparedFiles {
     }
     /// At most the first `max` bytes of `name`, as [`PreparedFiles::read`].
     pub fn read_head(&self, name: &str, max: u64) -> Option<io::Result<Vec<u8>>> {
-        let entry = self.entry(name)?;
+        Some(self.read_entry(name, self.entry(name)?, max))
+    }
+    fn read_entry(&self, name: &str, entry: &Entry, max: u64) -> io::Result<Vec<u8>> {
         let mut bytes = vec![0; entry.len.min(max) as usize];
         if bytes.is_empty() {
-            return Some(Ok(bytes));
+            return Ok(bytes);
         }
         let result = match (&self.source, entry.offset) {
             (Source::Disk(file), Offset::Packed(offset)) => read_at(file, &mut bytes, offset),
@@ -125,7 +127,7 @@ impl PreparedFiles {
                 unreachable!("disk entries always have an offset")
             }
         };
-        Some(result.map(|()| bytes))
+        result.map(|()| bytes)
     }
     /// The files under `dir` (`/`-separated, from the root) and its
     /// subfolders, in name order, by their names from the root; `None` when
@@ -225,13 +227,58 @@ impl PreparedFiles {
 }
 
 #[cfg(any(target_os = "wasi", test))]
-pub mod bundle;
+mod bundle;
+#[cfg(any(target_os = "wasi", test))]
+pub use bundle::{install as install_bundle, mounted};
+
+/// A path in a complete, immutable resource tree. Unlike a prepared disk
+/// file, it also covers the top-level tables and deferred media. Loose
+/// folders, user packs and saves never use this shortcut.
+pub struct MountedPath<'a> {
+    files: &'static Arc<PreparedFiles>,
+    name: std::borrow::Cow<'a, str>,
+}
+
+#[cfg(not(any(target_os = "wasi", test)))]
+#[inline]
+pub fn mounted(_: &Path) -> Option<MountedPath<'_>> {
+    None
+}
+
+impl MountedPath<'_> {
+    /// Size in the index, including files that have yet to be fetched.
+    pub fn file_size(&self) -> Option<u64> {
+        Some(self.files.entry(&self.name)?.len)
+    }
+
+    /// Bytes resident in the shared pack. A cache lookup must not fetch media.
+    pub fn packed_bytes(&self) -> Option<Vec<u8>> {
+        let entry = self.files.entry(&self.name)?;
+        match entry.offset {
+            Offset::Packed(_) => self.files.read_entry(&self.name, entry, u64::MAX).ok(),
+            #[cfg(any(target_os = "wasi", test))]
+            Offset::Deferred => None,
+        }
+    }
+
+    /// Sorted file names relative to this directory, with a partial prefix.
+    pub fn list(&self, prefix: &str) -> Vec<String> {
+        indexed_files(self.files, &self.name, prefix)
+    }
+
+    pub fn subfolders(&self) -> Vec<String> {
+        let mut folders = indexed_subfolders(self.files, &self.name);
+        folders.sort();
+        folders
+    }
+}
 
 /// `root`'s file, opened once per process; `None` when it has no usable one.
 pub fn open(root: &Path) -> Option<Arc<PreparedFiles>> {
-    #[cfg(any(target_os = "wasi", test))]
-    if let Some(files) = bundle::open(root) {
-        return Some(files);
+    if let Some(path) = mounted(root)
+        && path.name.is_empty()
+    {
+        return Some(path.files.clone());
     }
     type Opened = Vec<(PathBuf, Option<Arc<PreparedFiles>>)>;
     static OPENED: Mutex<Opened> = Mutex::new(Vec::new());
@@ -270,14 +317,8 @@ pub fn find(path: &Path) -> Option<(Arc<PreparedFiles>, String)> {
 /// The browser index covers its entire resource tree, including sounds and
 /// top-level tables. A disk pack owns only its prepared subset.
 fn lookup<T>(path: &Path, get: impl FnOnce(&PreparedFiles, &str) -> T) -> Option<T> {
-    #[cfg(any(target_os = "wasi", test))]
-    if let Some((root, files)) = bundle::mounted()
-        && let Ok(relative) = path.strip_prefix(root)
-    {
-        let name = relative.to_str()?;
-        #[cfg(windows)]
-        let name = &name.replace('\\', "/");
-        return Some(get(files, name));
+    if let Some(path) = mounted(path) {
+        return Some(get(path.files, &path.name));
     }
     let (files, name) = find(path)?;
     holds_file(&name).then(|| get(&files, &name))
@@ -296,6 +337,15 @@ fn read_prepared(path: &Path, max: u64) -> Option<io::Result<Vec<u8>>> {
     })
 }
 
+/// The original resource, bypassing the optional disk index. Snapshot
+/// writers must hash the same loose files whose metadata they checked.
+pub fn read_source(path: &Path) -> io::Result<Vec<u8>> {
+    if let Some(bytes) = mounted(path).and_then(|file| file.packed_bytes()) {
+        return Ok(bytes);
+    }
+    fs::read(path)
+}
+
 /// `path`'s bytes: from its prepared root's data file when that holds it,
 /// where a file the data file doesn't have is missing (`NotFound`, without
 /// asking the disk: a texture's `.mcmeta` or LabPBR maps, mostly absent);
@@ -310,13 +360,25 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 /// data file holds `dir` (walk the folder).
 pub fn files_under(dir: &Path) -> Option<Vec<String>> {
     let (files, rel) = find(dir)?;
-    let prefix = format!("{rel}/");
-    Some(
-        files
-            .with_prefix(&prefix)
-            .map(|name| name[prefix.len()..].to_owned())
-            .collect(),
-    )
+    Some(indexed_files(&files, &rel, ""))
+}
+
+fn directory_prefix(dir: &str) -> String {
+    if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    }
+}
+
+fn indexed_files(files: &PreparedFiles, dir: &str, prefix: &str) -> Vec<String> {
+    let mut key = directory_prefix(dir);
+    let start = key.len();
+    key.push_str(prefix);
+    files
+        .with_prefix(&key)
+        .map(|name| name[start..].to_owned())
+        .collect()
 }
 
 /// Direct subfolders contributed by the prepared file, to merge with the
@@ -326,7 +388,11 @@ pub fn subfolders(dir: &Path) -> Vec<String> {
     let Some((files, rel)) = find(dir) else {
         return Vec::new();
     };
-    let prefix = format!("{rel}/");
+    indexed_subfolders(&files, &rel)
+}
+
+fn indexed_subfolders(files: &PreparedFiles, dir: &str) -> Vec<String> {
+    let prefix = directory_prefix(dir);
     let mut entries = files.at_or_after(&prefix);
     let mut folders = Vec::new();
     while let Some((first, rest)) = entries.split_first() {
@@ -597,7 +663,7 @@ mod tests {
         let locale = assets.join("minecraft/lang/fr_ca.json");
         fs::create_dir_all(locale.parent().unwrap()).unwrap();
         fs::write(&locale, b"lang").unwrap();
-        bundle::install(
+        install_bundle(
             root.clone(),
             br#"[
                 ["assets/minecraft/sounds/ambient/cave1.ogg",null,4],
@@ -619,7 +685,7 @@ mod tests {
         assert_eq!(read(&locale).unwrap(), b"lang");
         assert_eq!(read_head(&locale, 2).unwrap(), b"la");
         assert_eq!(
-            bundle::list(&assets, &sounds).unwrap(),
+            mounted(&assets).unwrap().list("minecraft/sounds/"),
             [
                 "minecraft/sounds/ambient/cave1.ogg",
                 "minecraft/sounds/click.ogg"
@@ -628,7 +694,19 @@ mod tests {
         assert!(is_file(&sounds.join("ambient/cave1.ogg")));
         assert!(!is_file(&assets.join("missing")));
         assert_eq!(read(&sounds.join("click.ogg")).unwrap(), b"OggS");
-        assert_eq!(bundle::list(root.parent().unwrap(), &root), None);
+        assert!(mounted(root.parent().unwrap()).is_none());
+        assert_eq!(mounted(&assets).unwrap().subfolders(), ["minecraft"]);
+        assert_eq!(mounted(&sounds).unwrap().subfolders(), ["ambient"]);
+        assert_eq!(mounted(&sounds).unwrap().list("cl"), ["click.ogg"]);
+        assert_eq!(mounted(&locale).unwrap().file_size(), Some(4));
+        assert!(mounted(&locale).unwrap().packed_bytes().is_none());
+        assert_eq!(
+            mounted(&root.join("facts.json"))
+                .unwrap()
+                .packed_bytes()
+                .unwrap(),
+            b"{}"
+        );
         assert_eq!(read(&root.join("facts.json")).unwrap(), b"{}");
         fs::remove_dir_all(root).unwrap();
     }

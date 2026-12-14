@@ -20,7 +20,7 @@ fn install_assets() {
         read_index(bytes.as_mut_ptr(), bytes.len());
         bytes
     };
-    horizon_core::prepared_files::bundle::install("/resources".into(), &index, |offset, bytes| {
+    horizon_core::prepared_files::install_bundle("/resources".into(), &index, |offset, bytes| {
         // SAFETY: the host writes only the provided slice and retains no pointers.
         unsafe { read_asset(offset, bytes.as_mut_ptr(), bytes.len()) }
     });

@@ -13,6 +13,7 @@ use crate::{
 };
 pub(crate) use cache::keyed as keyed_snapshots;
 use horizon_core::geometry::{Aabb, Direction, ShapeOp, Vec3, VoxelShape};
+use horizon_core::prepared_files;
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -601,7 +602,7 @@ fn fail(message: &str) -> io::Error {
 /// From the file's bytes in memory: several times faster than through a
 /// reader on gameplay-facts.json (55 MB), which a first start parses.
 fn read_json(path: &Path) -> io::Result<Value> {
-    serde_json::from_slice(&fs::read(path)?).map_err(|e| invalid(e.to_string()))
+    serde_json::from_slice(&prepared_files::read_source(path)?).map_err(|e| invalid(e.to_string()))
 }
 
 fn interned(cache: &mut HashMap<String, Arc<str>>, text: &str) -> Arc<str> {
@@ -643,7 +644,9 @@ pub fn load_registry_with_flags(root: &Path) -> io::Result<(BlockRegistry, Vec<(
         return Ok(cached);
     }
     // Read whole, then parsed from the slice: see `BlockRegistry::from_facts_json_bytes`.
-    let loaded = BlockRegistry::from_facts_json_bytes(&fs::read(root.join("facts.json"))?)?;
+    let loaded = BlockRegistry::from_facts_json_bytes(&prepared_files::read_source(
+        &root.join("facts.json"),
+    )?)?;
     cache::store_registry(root, &loaded.0, &loaded.1);
     Ok(loaded)
 }
@@ -705,6 +708,32 @@ fn build_with_behaviour_json(
         .as_array()
         .ok_or_else(|| fail("missing gameplay states"))?;
     build_with_gameplay(registry, root, behaviour, gameplay_states)
+}
+
+/// Both the loader and the snapshot key must see the same nested tag files.
+fn item_tag_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    if let Some(mount) = prepared_files::mounted(dir) {
+        return Ok(mount
+            .list("")
+            .into_iter()
+            .map(|name| dir.join(name))
+            .collect());
+    }
+    let mut files = Vec::new();
+    if dir.is_dir() {
+        let mut pending = vec![dir.to_owned()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir)? {
+                let path = entry?.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    Ok(files)
 }
 
 fn build_with_gameplay<G: GameplayStateSource>(
@@ -815,42 +844,25 @@ fn build_with_gameplay<G: GameplayStateSource>(
     // tag empty instead of failing the load.
     let mut item_definitions = TagDefinitions::default();
     let item_dir = root.join("data/minecraft/tags/item");
-    if item_dir.is_dir() {
-        let mut pending = vec![(item_dir.clone(), PathBuf::new())];
-        while let Some((dir, relative)) = pending.pop() {
-            for entry in fs::read_dir(&dir)? {
-                let path = entry?.path();
-                if path.is_dir() {
-                    let Some(file_name) = path.file_name() else {
-                        continue;
-                    };
-                    let mut nested = relative.clone();
-                    nested.push(file_name);
-                    pending.push((path, nested));
-                    continue;
-                }
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                    continue;
-                };
-                let mut id = relative.clone();
-                id.push(stem);
-                // Join with `/`: identifiers reject the platform separator
-                // (`\` on Windows) that `to_string_lossy` would produce for
-                // nested tags like `enchantable/weapon`.
-                let name = id
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                item_definitions
-                    .apply_json(
-                        &format!("minecraft:{name}"),
-                        "vanilla",
-                        &fs::read_to_string(&path)?,
-                    )
-                    .map_err(|e| invalid(e.to_string()))?;
-            }
-        }
+    for path in item_tag_files(&item_dir)? {
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        // Identifiers use `/` even on Windows.
+        let id = path
+            .strip_prefix(&item_dir)
+            .map_err(|e| invalid(e.to_string()))?
+            .with_file_name(stem);
+        let name = id
+            .iter()
+            .map(|s| s.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let bytes = prepared_files::read_source(&path)?;
+        let json = std::str::from_utf8(&bytes).map_err(|e| invalid(e.to_string()))?;
+        item_definitions
+            .apply_json(&format!("minecraft:{name}"), "vanilla", json)
+            .map_err(|e| invalid(e.to_string()))?;
     }
     let item_built = item_definitions
         .build(|name, _| Some(name.to_owned()))

@@ -886,15 +886,12 @@ pub fn shared_tables(root: &Path, overlay: &PackOverlay) -> io::Result<Arc<LootT
         root.hash(&mut hasher);
         overlay.conditions.hash(&mut hasher);
         let data = root.join("data");
-        let mut namespaces: Vec<_> = fs::read_dir(&data)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        namespaces.sort();
-        for namespace in namespaces {
-            hash_files(&namespace.join("loot_table"), &mut hasher);
+        // A mounted tree is immutable for the lifetime of this process.
+        // Its root already identifies the files for this in-memory cache.
+        if horizon_core::prepared_files::mounted(&data).is_none() {
+            for namespace in crate::json_folder::namespaces(&data) {
+                hash_files(&data.join(namespace).join("loot_table"), &mut hasher);
+            }
         }
         overlay
             .kind("loot_table")
