@@ -18,12 +18,14 @@ impl Game<'_> {
     /// pasting into its own field. None at any other moment (a tick, a frame, a packet),
     /// so no mod reads the clipboard without the player doing something, and None on a
     /// server.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn clipboard_text(&self) -> Option<String> {
         (self.native_window() && self.user_input.get()).then(|| self.clipboard.text())
     }
     /// Puts `text` on the clipboard (`KeyboardHandler.setClipboard`) on the same terms as
     /// `clipboard_text` reads it. False, with nothing copied, at any other moment or
     /// on a server; empty text copies nothing, as vanilla's.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn set_clipboard_text(&self, text: &str) -> bool {
         if !self.native_window() || !self.user_input.get() {
             return false;
@@ -164,7 +166,7 @@ impl Game<'_> {
 /// `CreativeModeInventoryScreen`'s search box: `setMaxLength(50)`.
 pub(super) const CREATIVE_SEARCH_CHARS: usize = 50;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use mod_api::{
         ClientHost, ClientTickPreEvent, Flow, Hooks, ModEntry, MouseButtonPreEvent,
