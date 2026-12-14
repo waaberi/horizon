@@ -485,6 +485,14 @@ impl Game<'_> {
             }
             return;
         }
+        // Hidden tabs stop sampling the pad. Cancel stale input without a
+        // disconnect notice and keep Play in Background for visible windows.
+        #[cfg(target_os = "wasi")]
+        if !self.focused && self.window.as_ref().and_then(|w| w.is_minimized()) == Some(true) {
+            self.pad_cancel_inputs(event_loop);
+            self.pad.state = PadState::default();
+            return;
+        }
         let hardware = match self.pad.feed {
             // A scripted run leaves the person's pad at rest and unread, as the window drops
             // their keys and mouse: a read makes a newly touched pad the active one, which lets
