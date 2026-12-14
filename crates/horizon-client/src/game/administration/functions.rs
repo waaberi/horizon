@@ -971,12 +971,16 @@ impl Game<'_> {
         // frame, so `max_command_sequence_length` (up to `i32::MAX`) alone
         // could overflow the guest stack. One level (`run_function`,
         // `execute_line`, `run_chain` and the `function` command) measured
-        // about 9.7 KiB in a debug build; at a 16 KiB budget the guest stack
-        // holds 8192 levels. A deeper call returns `NoReturn` and its body does
-        // not run.
+        // about 9.7 KiB in a debug build. Threads without a guest stack
+        // still run data packs. Reserve half the host stack for the server
+        // tick and use the other half for nested commands.
         const FUNCTION_CALL_STACK_BYTES: usize = 16 * 1024;
-        const MAX_FUNCTION_DEPTH: usize =
-            horizon_guest_stack::GUEST_STACK_BYTES / FUNCTION_CALL_STACK_BYTES;
+        const FUNCTION_STACK_BYTES: usize = match horizon_guest_stack::GUEST_STACK_BYTES {
+            0 => horizon_guest_stack::HOST_HEADROOM / 2,
+            bytes => bytes,
+        };
+        const MAX_FUNCTION_DEPTH: usize = FUNCTION_STACK_BYTES / FUNCTION_CALL_STACK_BYTES;
+        const _: () = assert!(MAX_FUNCTION_DEPTH > 0);
         if self.exec.functions.len() >= MAX_FUNCTION_DEPTH {
             return Ok(Outcome::NoReturn);
         }
