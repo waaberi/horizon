@@ -509,8 +509,7 @@ fn section_oy(
     }
 }
 
-/// In-place 2048-bucket American Flag Sort on `Visible::distance` followed by
-/// L1-resident comparison sorts per bucket, preserving exact `(distance, key)` order.
+/// Bucket sections by distance, then sort each bucket in exact `(distance, key)` order.
 ///
 /// `256.0_f64.to_bits() >> 45 == 131_968` (16 blocks = 1 chunk); 2048 bins span
 /// 16 powers of two in squared distance (`[16, 4096]` blocks = RD 1..256), with
@@ -526,47 +525,40 @@ fn distance_bucket(bits: u64) -> usize {
 }
 
 #[inline]
-fn sort_visible(out: &mut [Visible]) {
-    if out.len() <= 1 {
-        return;
-    }
-    if out.len() < 256 || out.len() > u32::MAX as usize {
-        out.sort_unstable_by(|a, b| a.distance.cmp(&b.distance).then_with(|| a.key.cmp(&b.key)));
+fn sort_visible(out: &mut Vec<Visible>) {
+    let len = out.len();
+    let order =
+        |a: &Visible, b: &Visible| a.distance.cmp(&b.distance).then_with(|| a.key.cmp(&b.key));
+    if len < 256 || len > u32::MAX as usize {
+        out.sort_unstable_by(order);
         return;
     }
     let mut ends = [0u32; SORT_BUCKETS];
     for v in &*out {
         ends[distance_bucket(v.distance)] += 1;
     }
-    let mut offsets = [0u32; SORT_BUCKETS];
     let mut sum = 0u32;
-    for (offset, end) in offsets.iter_mut().zip(&mut ends) {
-        let c = *end;
-        *offset = sum;
-        sum += c;
+    for end in &mut ends {
+        let count = *end;
         *end = sum;
+        sum += count;
     }
-    for b in 0..SORT_BUCKETS {
-        let end = ends[b];
-        while offsets[b] < end {
-            let cur = offsets[b] as usize;
-            let target = distance_bucket(out[cur].distance);
-            if target == b {
-                offsets[b] = (cur + 1) as u32;
-            } else {
-                let dst = offsets[target] as usize;
-                offsets[target] = (dst + 1) as u32;
-                out.swap(cur, dst);
-            }
-        }
+    // The renderer keeps this vector across frames. Use its tail as a
+    // sequential input so each section goes straight to its bucket. Each
+    // write advances the bucket's start until it holds the exclusive end.
+    out.extend_from_within(..);
+    let (sorted, original) = out.split_at_mut(len);
+    for section in original {
+        let end = &mut ends[distance_bucket(section.distance)];
+        sorted[*end as usize] = *section;
+        *end += 1;
     }
+    out.truncate(len);
     let mut start = 0usize;
     for &end in &ends {
         let end = end as usize;
         if end - start > 1 {
-            out[start..end].sort_unstable_by(|a, b| {
-                a.distance.cmp(&b.distance).then_with(|| a.key.cmp(&b.key))
-            });
+            out[start..end].sort_unstable_by(order);
         }
         start = end;
     }
