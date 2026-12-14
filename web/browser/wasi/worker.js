@@ -1,6 +1,6 @@
 // IndexedDB lives on the file worker too, so writes can complete even when
 // every WebAssembly worker is blocked in fd_sync.
-import { mount, PAGE } from './files.js';
+import { mount, PAGE, storageErrno } from './files.js';
 import { describeError } from './index.js';
 import { readAssets } from './resources.js';
 
@@ -150,7 +150,7 @@ function connect({ port, reply }) {
     } catch (error) {
       if (op === 'net') result = -3;
       else {
-        result = error.name === 'QuotaExceededError' ? 51 : 29; // NOSPC, IO
+        result = storageErrno(error);
         postMessage({ error: op + ': ' + describeError(error) });
       }
     }

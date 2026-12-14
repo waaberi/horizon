@@ -108,6 +108,7 @@ fn main() {
     }
     let mode = env::args().nth(1).unwrap();
     server_pack(mode == "create");
+    let backup = Path::new("backups/world.zip");
     if mode == "create" {
         worker_allocations();
         assert!(fs::read("/resources/retry.ogg").is_err());
@@ -118,10 +119,17 @@ fn main() {
         wasi_files::download(Path::new("screenshots/test.png")).unwrap();
         // The offered image owns the bytes as they were at capture time.
         fs::write("screenshots/test.png", b"next image").unwrap();
+        // Simulate a tab closing mid-backup. Checkpoints of the world below
+        // must not publish an incomplete archive.
+        fs::create_dir("backups").unwrap();
+        let mut archive = fs::File::create_new(backup).unwrap();
+        archive.write_all(b"partial").unwrap();
+        std::mem::forget(archive);
     }
     let original = Path::new("saves/Overworld ☁");
     let renamed = Path::new("saves/Renamed");
     if mode == "rename" {
+        assert!(!backup.exists());
         assert_eq!(fs::read("options.txt").unwrap(), b"music:0.75");
         // A tutorial update in a running world must not force a disk sync
         // on close. The injected transaction failure belongs to the first

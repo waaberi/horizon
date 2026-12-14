@@ -11,6 +11,10 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 export const PAGE = 65536;
 
+export function storageErrno(error) {
+  return error.name === 'QuotaExceededError' ? 51 : IO; // NOSPC or IO
+}
+
 export function mount({ memory, assets, stored, readFile, changed, flush, download, worldOpen }) {
   let inode = 0n, nextFd = 4, lastSessionClose;
   const fds = new Map();
@@ -110,6 +114,10 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
   // An unlinked open file is still readable, but no longer has a saved name.
   function save(file, removed = false, range) {
     if (!file.parent) return;
+    if (file.staged) {
+      if (removed) file.staged = false;
+      return;
+    }
     idle.remove(file);
     file.savedPath = undefined;
     let path = file.name;
@@ -216,7 +224,7 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     u32(result, cursor - start);
     if (write && cursor !== start) {
       touch(file, now(), [Math.min(start, oldSize), cursor]);
-      if (flags & (2 | 16)) return flush();
+      if (flags & (2 | 16)) return sync(fd);
     }
   }
   function remove(fd, p, n, directory) {
@@ -233,9 +241,20 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
   function setTimes(file, modified, flags) {
     if (flags & 12) touch(file, flags & 8 ? now() : modified, [0, 0]);
   }
+  function isBackup({ parent, name }) {
+    return parent?.parent === game && parent.name === 'backups' && name.endsWith('.zip');
+  }
+  function publish(file) {
+    file.staged = false;
+    save(file);
+  }
   function sync(fd) {
-    handle(fd);
-    return flush();
+    const { file } = handle(fd);
+    if (!file.staged) return flush();
+    // The backup writer offers the download before syncing. Let it handle
+    // an unsuccessful local copy without stopping the game.
+    publish(file);
+    return flush().catch(storageErrno);
   }
   const ops = {
     // All workers share this descriptor table. Lock the file itself so a
@@ -255,7 +274,7 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
       const { file, rights } = handle(fd);
       const { name, parent } = file;
       if (!(rights & READ) || file.children || parent?.parent !== game) throw NOTCAPABLE;
-      const type = parent.name === 'backups' && name.endsWith('.zip') ? 'application/zip' :
+      const type = isBackup(file) ? 'application/zip' :
         parent.name === 'screenshots' && name.endsWith('.png') ? 'image/png' : null;
       if (!type) throw NOTCAPABLE;
       download(new File([file.bytes.subarray(0, file.size)], name, { type }));
@@ -298,7 +317,10 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     fd_close(fd) {
       const { file, rights } = handle(fd);
       fds.delete(fd);
-      if (file.opens && --file.opens === 0) park(file);
+      if (file.opens && --file.opens === 0) {
+        if (file.staged) publish(file);
+        park(file);
+      }
       if (sessions.get(file) === fd) {
         sessions.delete(file);
         // Another world can close while this save is still in IndexedDB.
@@ -363,6 +385,9 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
         if (!(oflags & CREATE) || (oflags & OPEN_DIR)) throw NOENT;
         writable(dir);
         file = create(dir, name, FILE, new Uint8Array());
+        // A world ZIP can take many checkpoints to write. Keep it out of
+        // IndexedDB until the writer has offered the download and synced.
+        if (isBackup(file)) file.staged = true;
         save(file);
       } else if ((oflags & CREATE) && (oflags & EXCLUSIVE)) throw EXIST;
       if ((oflags & OPEN_DIR) && !file.children) throw NOTDIR;
