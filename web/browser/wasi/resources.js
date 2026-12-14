@@ -105,8 +105,9 @@ function media(name, length, files, assets, storage) {
   const url = '../media/' + name;
   const { cache } = storage;
   let saved = storage.saved?.has(name);
-  let loading;
+  let loading, fallback;
   async function load() {
+    if (fallback) return new Uint8Array(await fallback.arrayBuffer());
     if (saved) {
       try {
         const response = await cache.match(url);
@@ -128,21 +129,36 @@ function media(name, length, files, assets, storage) {
         await cache.put(url, new Response(bytes));
         saved = true;
       } catch {
-        // Keep this group in memory if the cache is full.
+        // Fall back to a local Blob if the cache is full.
       }
     }
+    if (!saved && !storage.online) fallback = new Blob([bytes]);
     return bytes;
   }
-  const read = () => loading ??= load().catch(error => {
-    loading = null;
-    throw error;
-  });
+  function acquire() {
+    return loading ??= {
+      opened: false,
+      bytes: load().catch(error => {
+        loading = null;
+        throw error;
+      }),
+    };
+  }
   const group = {
-    read,
     release() { loading = null; },
-    async preload() {
-      await read();
-      if (saved) group.release();
+    async preload({ pin = false } = {}) {
+      if (fallback || (saved && !pin)) return length;
+      const request = acquire();
+      const bytes = await request.bytes;
+      // A Blob from cache.match() can keep disk quota charged. Copy the
+      // bytes before discarding the cache to make room for a world save.
+      if (pin) fallback ??= new Blob([bytes]);
+      // Response and Blob have copied the data. Release unused downloads
+      // now instead of waiting for the whole preload to be collected.
+      if (!request.opened) {
+        group.release();
+        bytes.buffer.transfer?.(0);
+      }
       return length;
     },
   };
@@ -153,10 +169,11 @@ function media(name, length, files, assets, storage) {
     assets.push([path, {
       length: size,
       async read() {
-        const bytes = await read();
-        // All variants share this buffer. Keep the only copy if the
-        // offline download couldn't be stored on disk.
-        if (saved || storage.online) storage.recent?.keep(group, length);
+        const request = acquire();
+        // A file can keep this view even after the group is evicted.
+        request.opened = true;
+        const bytes = await request.bytes;
+        storage.recent.keep(group, length);
         return bytes.subarray(start, start + size);
       },
     }]);
@@ -210,8 +227,7 @@ export async function readAssets(progress, multiplayer = false) {
     // Keep offline media usable even if a save needs its disk space.
     if (!multiplayer) {
       await preload();
-      storage.recent = null;
-      await processGroups(offline, group => group.read().catch(() => {}));
+      await processGroups(offline, group => group.preload({ pin: true }).catch(() => {}));
     }
     return discardAssetCaches();
   }
