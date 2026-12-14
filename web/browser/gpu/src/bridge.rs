@@ -1,6 +1,7 @@
 //! Each Rust handle owns one entry in the rendering worker's JS object table.
 //! Descriptors use wgpu's WebGPU-compatible serde names. High-frequency commands
 //! and upload bytes bypass JSON and cross the WebAssembly import boundary directly.
+use serde::Serialize;
 use serde_json::Value;
 use std::{cell::RefCell, collections::BTreeMap};
 use wgpu::custom::{BoxSubmittedWorkDoneCallback, BufferMapCallback};
@@ -57,7 +58,9 @@ impl Drop for Handle {
     }
 }
 
-pub(super) fn call(target: u32, args: Value) -> Handle {
+// Serialize tuples and typed descriptors directly. Building a JSON tree for
+// every texture animation would allocate once per field on the shared heap.
+pub(super) fn call(target: u32, args: impl Serialize) -> Handle {
     let bytes = serde_json::to_vec(&args).unwrap();
     // SAFETY: invoke reads the message synchronously, without retaining its address.
     Handle(unsafe { invoke(target, bytes.as_ptr(), bytes.len()) })
@@ -103,7 +106,7 @@ pub(super) fn upload_buffer(buffer: u32, offset: u64, data: &[u8]) {
     unsafe { write_buffer(buffer, offset as f64, data.as_ptr(), data.len()) }
 }
 
-pub(super) fn upload_texture(args: Value, data: &[u8]) {
+pub(super) fn upload_texture(args: impl Serialize, data: &[u8]) {
     let msg = serde_json::to_vec(&args).unwrap();
     // SAFETY: the worker decodes the message and copies the data in this call.
     unsafe { write_texture(msg.as_ptr(), msg.len(), data.as_ptr(), data.len()) }

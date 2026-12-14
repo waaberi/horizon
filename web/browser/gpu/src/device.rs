@@ -145,19 +145,13 @@ impl DeviceInterface for Device {
         &self,
         d: &g::RenderPipelineDescriptor<'_>,
     ) -> DispatchRenderPipeline {
-        DispatchRenderPipeline::custom(call(
-            0,
-            json!(["createRenderPipeline", pipeline::render(d)]),
-        ))
+        DispatchRenderPipeline::custom(call(0, ("createRenderPipeline", pipeline::render(d))))
     }
     fn create_compute_pipeline(
         &self,
         d: &g::ComputePipelineDescriptor<'_>,
     ) -> DispatchComputePipeline {
-        DispatchComputePipeline::custom(call(
-            0,
-            json!(["createComputePipeline", pipeline::compute(d)]),
-        ))
+        DispatchComputePipeline::custom(call(0, ("createComputePipeline", pipeline::compute(d))))
     }
     fn create_mesh_pipeline(&self, _: &g::MeshPipelineDescriptor<'_>) -> DispatchRenderPipeline {
         unreachable!("WebGPU has no mesh shaders")
@@ -232,7 +226,7 @@ impl DeviceInterface for Device {
         &self,
         d: &g::CommandEncoderDescriptor<'_>,
     ) -> DispatchCommandEncoder {
-        DispatchCommandEncoder::custom(call(0, json!(["createCommandEncoder",{"label":d.label}])))
+        DispatchCommandEncoder::custom(call(0, ("createCommandEncoder", Label { label: d.label })))
     }
     fn create_render_bundle_encoder(
         &self,
@@ -262,14 +256,14 @@ impl DeviceInterface for Device {
             g::ErrorFilter::Validation => "validation",
             g::ErrorFilter::Internal => "internal",
         };
-        call(0, json!(["pushErrorScope", kind]));
+        call(0, ("pushErrorScope", kind));
         self.scopes.fetch_add(1, Ordering::Relaxed)
     }
     fn pop_error_scope(&self, index: u32) -> Pin<Box<dyn PopErrorScopeFuture>> {
         assert_eq!(self.scopes.fetch_sub(1, Ordering::Relaxed), index + 1);
         // wgpu pops immediately, even for a dropped future. Only reading
         // the result needs to suspend the worker.
-        let scope = call(0, json!(["popErrorScope"]));
+        let scope = call(0, ["popErrorScope"]);
         Box::pin(async move {
             let message = bridge::error_scope(&scope);
             (!message.is_empty()).then(|| web_error(message))
@@ -302,6 +296,6 @@ impl DeviceInterface for Device {
         None
     }
     fn destroy(&self) {
-        call(0, json!(["destroy"]));
+        call(0, ["destroy"]);
     }
 }

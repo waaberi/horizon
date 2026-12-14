@@ -4,6 +4,7 @@
 //! stay in that worker. Only numeric IDs and CPU-owned bytes cross the boundary.
 //! This lets Horizon keep its usual Rust render loop and WGSL pipelines.
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     fmt,
@@ -22,10 +23,22 @@ macro_rules! id {
     };
 }
 
+/// A handle the worker replaces with its WebGPU object before the call.
+#[derive(Serialize)]
+struct Resource {
+    #[serde(rename = "$")]
+    id: u32,
+}
+
 macro_rules! resource {
     ($v:expr) => {
-        json!({"$": id!($v)})
+        Resource { id: id!($v) }
     };
+}
+
+#[derive(Serialize)]
+struct Label<'a> {
+    label: Option<&'a str>,
 }
 
 mod commands;
@@ -184,7 +197,7 @@ impl SurfaceInterface for Host {
         DispatchSurfaceOutputDetail,
     ) {
         bridge::poll();
-        let output = call(0, json!(["getCurrentTexture"]));
+        let output = call(0, ["getCurrentTexture"]);
         (
             Some(DispatchTexture::custom(output)),
             g::SurfaceStatus::Good,
@@ -229,7 +242,7 @@ impl QueueInterface for Host {
         size: g::Extent3d,
     ) {
         bridge::upload_texture(
-            json!([texture_copy(texture), buffer_layout(layout), size]),
+            (texture_copy(texture), buffer_layout(None, layout), size),
             data,
         );
     }
@@ -254,12 +267,41 @@ impl QueueInterface for Host {
     }
 }
 
-fn texture_copy(t: g::TexelCopyTextureInfo<'_>) -> Value {
-    json!({"texture": resource!(t.texture), "origin":t.origin, "aspect":t.aspect, "mipLevel":t.mip_level})
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TextureCopy {
+    texture: Resource,
+    origin: g::Origin3d,
+    aspect: g::TextureAspect,
+    mip_level: u32,
 }
 
-fn buffer_layout(b: g::TexelCopyBufferLayout) -> Value {
-    json!({"offset": b.offset, "bytesPerRow": b.bytes_per_row, "rowsPerImage": b.rows_per_image})
+fn texture_copy(t: g::TexelCopyTextureInfo<'_>) -> TextureCopy {
+    TextureCopy {
+        texture: resource!(t.texture),
+        origin: t.origin,
+        aspect: t.aspect,
+        mip_level: t.mip_level,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BufferLayout {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buffer: Option<Resource>,
+    offset: u64,
+    bytes_per_row: Option<u32>,
+    rows_per_image: Option<u32>,
+}
+
+fn buffer_layout(buffer: Option<Resource>, b: g::TexelCopyBufferLayout) -> BufferLayout {
+    BufferLayout {
+        buffer,
+        offset: b.offset,
+        bytes_per_row: b.bytes_per_row,
+        rows_per_image: b.rows_per_image,
+    }
 }
 
 #[derive(Debug)]
@@ -292,10 +334,10 @@ impl BufferInterface for Handle {
     }
 
     fn unmap(&self) {
-        call(self.0, json!(["unmap"]));
+        call(self.0, ["unmap"]);
     }
     fn destroy(&self) {
-        call(self.0, json!(["destroy"]));
+        call(self.0, ["destroy"]);
     }
 }
 
@@ -347,13 +389,13 @@ impl TextureInterface for Handle {
         ))
     }
     fn destroy(&self) {
-        call(self.0, json!(["destroy"]));
+        call(self.0, ["destroy"]);
     }
 }
 
 impl QuerySetInterface for Handle {
     fn destroy(&self) {
-        call(self.0, json!(["destroy"]));
+        call(self.0, ["destroy"]);
     }
 }
 
@@ -379,7 +421,7 @@ impl ShaderModuleInterface for Handle {
 
 impl RenderPipelineInterface for Handle {
     fn get_bind_group_layout(&self, index: u32) -> DispatchBindGroupLayout {
-        DispatchBindGroupLayout::custom(call(self.0, json!(["getBindGroupLayout", index])))
+        DispatchBindGroupLayout::custom(call(self.0, ("getBindGroupLayout", index)))
     }
 }
 impl ComputePipelineInterface for Handle {

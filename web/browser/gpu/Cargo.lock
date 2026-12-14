@@ -171,6 +171,7 @@ dependencies = [
  "bytemuck",
  "naga",
  "pollster",
+ "serde",
  "serde_json",
  "wgpu",
 ]

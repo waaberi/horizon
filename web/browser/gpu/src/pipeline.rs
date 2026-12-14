@@ -50,15 +50,15 @@ pub(super) fn binding(entry: &g::BindGroupEntry<'_>) -> Value {
         g::BindingResource::Buffer(b) => json!({
             "buffer":resource!(b.buffer), "offset":b.offset, "size":b.size
         }),
-        g::BindingResource::Sampler(s) => resource!(s),
-        g::BindingResource::TextureView(t) => resource!(t),
+        g::BindingResource::Sampler(s) => json!(resource!(s)),
+        g::BindingResource::TextureView(t) => json!(resource!(t)),
         _ => unreachable!("unsupported WebGPU binding"),
     };
     json!({"binding":entry.binding, "resource":resource})
 }
 
 fn layout(layout: Option<&g::PipelineLayout>) -> Value {
-    layout.map_or_else(|| json!("auto"), |l| resource!(l))
+    layout.map_or_else(|| json!("auto"), |l| json!(resource!(l)))
 }
 
 fn stage(

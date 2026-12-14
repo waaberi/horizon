@@ -1,10 +1,8 @@
 //! WebGPU encoders. Keep hot draw and binding calls out of descriptor serialization.
 use super::*;
 
-fn buffer_copy(b: g::TexelCopyBufferInfo<'_>) -> Value {
-    let mut result = buffer_layout(b.layout);
-    result["buffer"] = resource!(b.buffer);
-    result
+fn buffer_copy(b: g::TexelCopyBufferInfo<'_>) -> BufferLayout {
+    buffer_layout(Some(resource!(b.buffer)), b.layout)
 }
 
 fn load<T>(op: g::LoadOp<T>, default: T) -> (&'static str, Option<T>) {
@@ -66,12 +64,12 @@ impl CommandEncoderInterface for Handle {
     ) {
         call(
             self.0,
-            json!([
+            (
                 "copyBufferToTexture",
                 buffer_copy(src),
                 texture_copy(dst),
-                size
-            ]),
+                size,
+            ),
         );
     }
     fn copy_texture_to_buffer(
@@ -82,12 +80,12 @@ impl CommandEncoderInterface for Handle {
     ) {
         call(
             self.0,
-            json!([
+            (
                 "copyTextureToBuffer",
                 texture_copy(src),
                 buffer_copy(dst),
-                size
-            ]),
+                size,
+            ),
         );
     }
     fn copy_texture_to_texture(
@@ -98,19 +96,19 @@ impl CommandEncoderInterface for Handle {
     ) {
         call(
             self.0,
-            json!([
+            (
                 "copyTextureToTexture",
                 texture_copy(src),
                 texture_copy(dst),
-                size
-            ]),
+                size,
+            ),
         );
     }
     fn begin_compute_pass(&self, d: &g::ComputePassDescriptor<'_>) -> DispatchComputePass {
         assert!(d.timestamp_writes.is_none());
         DispatchComputePass::custom(Pass(call(
             self.0,
-            json!(["beginComputePass", {"label":d.label}]),
+            ("beginComputePass", Label { label: d.label }),
         )))
     }
     fn begin_render_pass(&self, d: &g::RenderPassDescriptor<'_>) -> DispatchRenderPass {
@@ -126,26 +124,27 @@ impl CommandEncoderInterface for Handle {
         )))
     }
     fn finish(&mut self) -> DispatchCommandBuffer {
-        DispatchCommandBuffer::custom(call(self.0, json!(["finish"])))
+        DispatchCommandBuffer::custom(call(self.0, ["finish"]))
     }
     fn clear_texture(&self, _: &DispatchTexture, _: &g::ImageSubresourceRange) {
         unreachable!("WebGPU has no clearTexture")
     }
     fn clear_buffer(&self, buffer: &DispatchBuffer, offset: u64, size: Option<u64>) {
-        let mut args = json!(["clearBuffer", resource!(buffer), offset]);
+        let buffer = resource!(buffer);
         if let Some(size) = size {
-            args.as_array_mut().unwrap().push(json!(size));
+            call(self.0, ("clearBuffer", buffer, offset, size));
+        } else {
+            call(self.0, ("clearBuffer", buffer, offset));
         }
-        call(self.0, args);
     }
     fn insert_debug_marker(&self, label: &str) {
-        call(self.0, json!(["insertDebugMarker", label]));
+        call(self.0, ("insertDebugMarker", label));
     }
     fn push_debug_group(&self, label: &str) {
-        call(self.0, json!(["pushDebugGroup", label]));
+        call(self.0, ("pushDebugGroup", label));
     }
     fn pop_debug_group(&self) {
-        call(self.0, json!(["popDebugGroup"]));
+        call(self.0, ["popDebugGroup"]);
     }
     fn write_timestamp(&self, _: &DispatchQuerySet, _: u32) {
         unreachable!("TIMESTAMP_QUERY_INSIDE_ENCODERS is disabled")
@@ -160,14 +159,14 @@ impl CommandEncoderInterface for Handle {
     ) {
         call(
             self.0,
-            json!([
+            (
                 "resolveQuerySet",
                 resource!(set),
                 first,
                 count,
                 resource!(dest),
-                offset
-            ]),
+                offset,
+            ),
         );
     }
     fn mark_acceleration_structures_built<'a>(
@@ -284,7 +283,7 @@ impl RenderBundleEncoderInterface for Bundle {
     render_commands!();
     fn finish(self, d: &g::RenderBundleDescriptor<'_>) -> DispatchRenderBundle {
         let Bundle(Handle(id)) = &self;
-        DispatchRenderBundle::custom(call(*id, json!(["finish",{"label":d.label}])))
+        DispatchRenderBundle::custom(call(*id, ("finish", Label { label: d.label })))
     }
     fn finish_boxed(self: Box<Self>, d: &g::RenderBundleDescriptor<'_>) -> DispatchRenderBundle {
         (*self).finish(d)
@@ -295,12 +294,12 @@ impl ComputePassInterface for Pass {
     pass_state!(DispatchComputePipeline);
     pass_diagnostics!();
     fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
-        call(self.0.0, json!(["dispatchWorkgroups", x, y, z]));
+        call(self.0.0, ("dispatchWorkgroups", x, y, z));
     }
     fn dispatch_workgroups_indirect(&mut self, buffer: &DispatchBuffer, offset: u64) {
         call(
             self.0.0,
-            json!(["dispatchWorkgroupsIndirect", resource!(buffer), offset]),
+            ("dispatchWorkgroupsIndirect", resource!(buffer), offset),
         );
     }
     fn transition_resources<'a>(
@@ -315,7 +314,7 @@ impl RenderPassInterface for Pass {
     render_commands!();
     pass_diagnostics!();
     fn set_blend_constant(&mut self, color: g::Color) {
-        call(self.0.0, json!(["setBlendConstant", color]));
+        call(self.0.0, ("setBlendConstant", color));
     }
     fn set_scissor_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
         self.0.scissor(x, y, w, h);
@@ -324,17 +323,17 @@ impl RenderPassInterface for Pass {
         self.0.viewport(x, y, w, h, near, far);
     }
     fn set_stencil_reference(&mut self, reference: u32) {
-        call(self.0.0, json!(["setStencilReference", reference]));
+        call(self.0.0, ("setStencilReference", reference));
     }
     fn begin_occlusion_query(&mut self, index: u32) {
-        call(self.0.0, json!(["beginOcclusionQuery", index]));
+        call(self.0.0, ("beginOcclusionQuery", index));
     }
     fn end_occlusion_query(&mut self) {
-        call(self.0.0, json!(["endOcclusionQuery"]));
+        call(self.0.0, ["endOcclusionQuery"]);
     }
     fn execute_bundles(&mut self, bundles: &mut dyn Iterator<Item = &DispatchRenderBundle>) {
         let list: Vec<_> = bundles.map(|b| resource!(b)).collect();
-        call(self.0.0, json!(["executeBundles", list]));
+        call(self.0.0, ("executeBundles", list));
     }
 
     fn multi_draw_indirect(&mut self, buffer: &DispatchBuffer, offset: u64, count: u32) {
