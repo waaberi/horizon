@@ -98,21 +98,16 @@ fn read_bundle(
     overrides: &WorldgenOverrides,
     name: &str,
 ) -> Result<Bundle, GeneratorError> {
-    let path = dir.join(format!("{name}.json"));
-    let text = prepared_files::read_to_string(&path)
-        .map_err(|e| resource(format!("{}: {e}", path.display())))?;
-    Ok(overrides.apply(name, serde_json::from_str(&text)?))
+    read_optional_bundle(dir, overrides, name)?
+        .ok_or_else(|| resource(format!("missing {name}.json in {}", dir.display())))
 }
 fn read_optional_bundle(
     dir: &Path,
     overrides: &WorldgenOverrides,
     name: &str,
 ) -> Result<Option<Bundle>, GeneratorError> {
-    if prepared_files::is_file(&dir.join(format!("{name}.json"))) {
-        read_bundle(dir, overrides, name).map(Some)
-    } else {
-        Ok(None)
-    }
+    let path = dir.join(format!("{name}.json"));
+    Ok(crate::json_file::read_optional(&path)?.map(|bundle| overrides.apply(name, bundle)))
 }
 /// The tags of the bundle `name`, the data packs' tag files after the
 /// prepared ones. A tag naming what is not there fails on its own, as
@@ -859,5 +854,29 @@ impl GeneratorData {
                 .get(tag)
                 .is_some_and(|members| members.iter().any(|member| member == id)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_bundles_only_tolerate_missing_exports() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-worldgen-bundle-{}", std::process::id()));
+        let path = dir.join("features.json");
+        let read = || read_optional_bundle(&dir, &WorldgenOverrides::default(), "features");
+        fs::create_dir_all(&dir).unwrap();
+        assert!(read().unwrap().is_none());
+        fs::write(&path, "{}").unwrap();
+        assert!(read().unwrap().unwrap().is_empty());
+        fs::write(&path, "{").unwrap();
+        assert!(read().is_err());
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let result = read();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(result.unwrap_err().to_string().contains("features.json"));
     }
 }

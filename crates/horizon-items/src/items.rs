@@ -10,6 +10,7 @@ use horizon_core::{prepared_files::read_source, random::RandomSource};
 use horizon_world::registry::{BlockRegistry, BlockStateId};
 use horizon_world::{
     item_defaults::ItemDefaults,
+    json_file::read_optional,
     loot::{MAX_LOOT_LEVEL, PackOverlay},
     tag_layers::TagLayers,
 };
@@ -808,7 +809,12 @@ fn tag_lists(
         overlay: &PackOverlay,
         raw: &mut HashMap<String, TagLayers>,
     ) -> Result<()> {
-        for file in &horizon_world::json_folder::read(dir)?.files {
+        let folder = match horizon_world::json_folder::read(dir) {
+            Ok(folder) => folder,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        for file in &folder.files {
             // A pack's filter hides the game's own tag file.
             if overlay.hides(namespace, &format!("tags/{kind}/{}.json", file.name)) {
                 continue;
@@ -861,9 +867,7 @@ fn tag_lists(
     }
     for namespace in namespaces {
         let dir = root.join(format!("data/{namespace}/tags/{kind}"));
-        if dir.exists() {
-            walk(&dir, &namespace, kind, overlay, &mut raw)?;
-        }
+        walk(&dir, &namespace, kind, overlay, &mut raw)?;
     }
     // The packs' entries join the game's own, in pack order; a `replace`
     // file drops what the lower sources put in and `remove` takes entries
@@ -1056,11 +1060,8 @@ impl Items {
         struct Fields {
             block: Option<String>,
         }
-        let bindings = match read_source(&root.join("block-behaviours.json")) {
-            Ok(bytes) => serde_json::from_slice::<Bindings>(&bytes)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Bindings::default(),
-            Err(error) => return Err(error.into()),
-        };
+        let bindings =
+            read_optional::<Bindings>(&root.join("block-behaviours.json"))?.unwrap_or_default();
         for (item, binding) in &bindings.items {
             if binding.class.iter().any(|name| name == "BlockItem")
                 && let Some(state) = binding
@@ -1083,23 +1084,18 @@ impl Items {
                 .map(|state| (state.name.to_string(), state.item.to_string()))
                 .collect(),
         );
-        let path = root.join(MOD_ITEM_BLOCKS);
-        match read_source(&path) {
-            Ok(bytes) => {
-                let mappings: HashMap<String, String> = serde_json::from_slice(&bytes)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-                for (item, block) in mappings {
-                    let state = registry
-                        .default_state(&block)
-                        .ok_or_else(|| format!("{item}: block {block:?} is not a block"))?;
-                    let info = Arc::make_mut(&mut items.items)
-                        .get_mut(item.as_str())
-                        .ok_or_else(|| format!("{item}: not an item"))?;
-                    info.block = Some(state);
-                }
+        if let Some(mappings) =
+            read_optional::<HashMap<String, String>>(&root.join(MOD_ITEM_BLOCKS))?
+        {
+            for (item, block) in mappings {
+                let state = registry
+                    .default_state(&block)
+                    .ok_or_else(|| format!("{item}: block {block:?} is not a block"))?;
+                let info = Arc::make_mut(&mut items.items)
+                    .get_mut(item.as_str())
+                    .ok_or_else(|| format!("{item}: not an item"))?;
+                info.block = Some(state);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}: {e}", path.display()).into()),
         }
         Ok(items)
     }
@@ -1133,25 +1129,12 @@ impl Items {
         defaults: &ItemDefaults,
     ) -> Result<Self> {
         let entity_tags = load_tags(root, "entity_type", overlay)?;
-        let by_item = |name: &str| -> Result<HashMap<String, String>> {
-            let path = root.join(name);
-            match read_source(&path) {
-                Ok(bytes) => Ok(serde_json::from_slice(&bytes)
-                    .map_err(|e| format!("{}: {e}", path.display()))?),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
-                Err(e) => Err(format!("{}: {e}", path.display()).into()),
-            }
-        };
-        let mod_remainders = by_item(MOD_CRAFT_REMAINDERS)?;
-        let mod_templates = by_item(MOD_ITEM_TEMPLATES)?;
-        let path = root.join(MOD_ITEM_ARM_POSES);
+        let mod_remainders: HashMap<String, String> =
+            read_optional(&root.join(MOD_CRAFT_REMAINDERS))?.unwrap_or_default();
+        let mod_templates: HashMap<String, String> =
+            read_optional(&root.join(MOD_ITEM_TEMPLATES))?.unwrap_or_default();
         let mod_arm_poses: HashMap<String, horizon_core::arm_pose::ArmPose> =
-            match read_source(&path) {
-                Ok(bytes) => serde_json::from_slice(&bytes)
-                    .map_err(|e| format!("{}: {e}", path.display()))?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-                Err(e) => return Err(format!("{}: {e}", path.display()).into()),
-            };
+            read_optional(&root.join(MOD_ITEM_ARM_POSES))?.unwrap_or_default();
         let mut items = HashMap::new();
         let mut order = Vec::new();
         let mut mob_visibility = HashMap::new();
@@ -4040,6 +4023,21 @@ mod tests {
         assert!(loaded["test:things"].is_empty());
         assert_eq!(loaded["test:other"], ["minecraft:sand"]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn item_tags_load_from_a_prepared_root_without_loose_tag_files() {
+        let root =
+            std::env::temp_dir().join(format!("horizon-prepared-tags-{}", std::process::id()));
+        let dir = root.join("data/minecraft/tags/item");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(root.join("horizon-resources.json"), "{}").unwrap();
+        fs::write(dir.join("tools.json"), r#"{"values":["minecraft:stick"]}"#).unwrap();
+        horizon_core::prepared_files::write(&root).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        let tags = load_tag_lists(&root, "item", &PackOverlay::NONE).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(tags["minecraft:tools"], ["minecraft:stick"]);
     }
 
     #[test]

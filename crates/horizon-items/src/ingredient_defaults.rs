@@ -1,6 +1,5 @@
 //! Tag-only item table construction.
 use super::*;
-use horizon_world::json_file::read_optional;
 
 impl Items {
     /// Only the block and item tags (and the enchantment registry, which the
