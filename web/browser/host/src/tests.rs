@@ -53,6 +53,15 @@ async fn both_modes_use_the_same_static_game_without_a_running_backend() {
     assert_eq!(page(&multi, "/?error=expired").await, "launcher");
     assert_eq!(page(&multi, "/index.html?online").await, "game");
     assert_eq!(page(&multi, "/index.html?offline").await, "game");
+
+    // A browser revalidating the launcher after a switch to singleplayer
+    // must get the game even if index.html is older than launcher.html.
+    let launcher = response(&multi, get("/")).await;
+    let reload = get("/").header(
+        header::IF_MODIFIED_SINCE,
+        &launcher.headers()["last-modified"],
+    );
+    assert_eq!(response(&single, reload).await.status(), 200);
 }
 
 #[tokio::test]

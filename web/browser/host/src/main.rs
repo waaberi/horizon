@@ -64,7 +64,10 @@ async fn serve(State(site): State<Arc<Site>>, mut request: Request, next: Next) 
         return proxy::forward(request, port).await;
     }
     let media = path.starts_with("/media/");
-    if path == "/" {
+    let root = path == "/";
+    if root {
+        // The same URL can switch between files with unrelated timestamps.
+        request.headers_mut().remove(header::IF_MODIFIED_SINCE);
         *request.uri_mut() = Uri::from_static(if site.bridge.is_some() {
             "/launcher.html"
         } else {
@@ -74,7 +77,8 @@ async fn serve(State(site): State<Arc<Site>>, mut request: Request, next: Next) 
         return StatusCode::NOT_FOUND.into_response();
     }
     let mut response = next.run(request).await;
-    let cache = if response.status().is_client_error() || response.status().is_server_error() {
+    let status = response.status();
+    let cache = if root || status.is_client_error() || status.is_server_error() {
         "no-store"
     } else if media {
         "private, max-age=31536000, immutable"

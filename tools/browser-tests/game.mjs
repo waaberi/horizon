@@ -10,6 +10,7 @@ import { chromium } from 'playwright-core';
 
 const scratch = mkdtempSync(join(tmpdir(), 'horizon-game-'));
 const env = { ...process.env, HORIZON_LAUNCHER_NO_SELF_UPDATE: '1', HORIZON_NO_AUDIO: '1' };
+delete env.HORIZON_BROWSER_ORIGIN;
 for (const key of ['HORIZON_HOME', 'HORIZON_LAUNCHER_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
   env[key] = mkdtempSync(join(scratch, key));
 }
