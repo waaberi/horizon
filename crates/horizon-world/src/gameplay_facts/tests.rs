@@ -20,7 +20,7 @@ fn typed_fields_keep_defaults_duplicates_and_wrong_type_behavior() -> serde_json
     assert_eq!(e.pick_item.as_deref(), Some("m:seed"));
     assert_eq!(e.render_shape, None);
     assert_eq!((e.sound.volume, e.sound.pitch), (1.0, 2.0));
-    assert_eq!(e.sound.r#break.id.as_deref(), Some("ab"));
+    assert_eq!(e.sound.on_break.id.as_deref(), Some("ab"));
     assert_eq!(e.sound.step.id, None);
     assert_eq!(e.sound.hit.id, None);
     assert_eq!(e.outline.unwrap().get(), "[[0,1]]");

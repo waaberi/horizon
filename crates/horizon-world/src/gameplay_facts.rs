@@ -113,8 +113,16 @@ macro_rules! read_field {
         ($convert)($map.next_value::<Value>()?)
     };
 }
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Key<'a>(#[serde(borrow)] Cow<'a, str>);
+
 macro_rules! object {
-    ($vis:vis $name:ident<$life:lifetime> { $($field:ident: $ty:ty = $default:expr => $kind:ident $(($convert:expr))?),* $(,)? }) => {
+    (@key $field:ident) => { stringify!($field) };
+    (@key $field:ident $key:literal) => { $key };
+    ($vis:vis $name:ident<$life:lifetime> {
+        $($field:ident $(as $key:literal)?: $ty:ty = $default:expr => $kind:ident $(($convert:expr))?),* $(,)?
+    }) => {
         $vis struct $name<$life> {
             $(pub $field: $ty,)*
             marker: PhantomData<&$life ()>,
@@ -124,15 +132,13 @@ macro_rules! object {
         }
         impl<$life> Container<$life> for $name<$life> {
             fn map<A: MapAccess<$life>>(mut map: A) -> Result<Self, A::Error> {
-                #[derive(Deserialize)]
-                #[allow(non_camel_case_types)]
-                #[serde(field_identifier)]
-                enum Field { $($field,)* #[serde(other)] Unknown }
                 let mut result = Self::default();
-                while let Some(field) = map.next_key::<Field>()? {
-                    match field {
-                        $(Field::$field => result.$field = read_field!(map, $kind $(($convert))?),)*
-                        Field::Unknown => { map.next_value::<Validate>()?; }
+                while let Some(Key(key)) = map.next_key()? {
+                    match key.as_ref() {
+                        $(object!(@key $field $($key)?) => {
+                            result.$field = read_field!(map, $kind $(($convert))?);
+                        })*
+                        _ => { map.next_value::<Validate>()?; }
                     }
                 }
                 Ok(result)
@@ -183,7 +189,7 @@ object!(pub SoundId<'a> { id: Option<Cow<'a, str>> = None => text });
 object!(pub Sound<'a> {
     volume: f64 = 1.0 => value(|v: Value| v.as_f64().unwrap_or(1.0)),
     pitch: f64 = 1.0 => value(|v: Value| v.as_f64().unwrap_or(1.0)),
-    r#break: SoundId<'a> = SoundId::default() => typed,
+    on_break as "break": SoundId<'a> = SoundId::default() => typed,
     step: SoundId<'a> = SoundId::default() => typed,
     place: SoundId<'a> = SoundId::default() => typed,
     hit: SoundId<'a> = SoundId::default() => typed,
@@ -267,7 +273,7 @@ impl GameplayStateSource for Entry<'_> {
     fn sound_id(&self, name: &str) -> &str {
         match name {
             "place" => self.sound.place.id.as_deref().unwrap_or(""),
-            "break" => self.sound.r#break.id.as_deref().unwrap_or(""),
+            "break" => self.sound.on_break.id.as_deref().unwrap_or(""),
             "fall" => self.sound.fall.id.as_deref().unwrap_or(""),
             _ => "",
         }

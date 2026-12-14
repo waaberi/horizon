@@ -592,7 +592,7 @@ impl BlockFacts {
                 sounds: Sounds {
                     volume: sound.volume as f32,
                     pitch: sound.pitch as f32,
-                    break_sound: intern(sound.r#break.id.as_deref().unwrap_or("")),
+                    break_sound: intern(sound.on_break.id.as_deref().unwrap_or("")),
                     step: intern(sound.step.id.as_deref().unwrap_or("")),
                     place: intern(sound.place.id.as_deref().unwrap_or("")),
                     hit: intern(sound.hit.id.as_deref().unwrap_or("")),
