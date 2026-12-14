@@ -5926,6 +5926,9 @@ impl Renderer {
         self.animated_tick.forget();
         self.last_hud_animated_tick = None;
         self.hud.forget_pictures();
+        if let Some(flat) = &mut self.flat {
+            flat.forget_indices();
+        }
         if let Some(gpu) = &mut self.gpu_culling {
             gpu.forget();
         }

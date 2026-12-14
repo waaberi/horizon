@@ -75,6 +75,23 @@ pub const TRANSLUCENT_KEYS: u32 = 1 << 10;
 /// terrain.wgsl's `arena_page`: the page the solid draws read their vertices from.
 pub const ARENA_BINDING: u32 = 19;
 
+/// A solid draw writes a fixed quad pattern, entirely determined by its
+/// count, base vertex and destination. A matching range from the last frame
+/// already has those indices in place. Sorted and culled draws read other
+/// buffers which can change even when their ranges match.
+fn reuse_quads(previous: &mut Vec<Range>, ranges: &mut [Range]) {
+    previous.resize(ranges.len(), [0; 4]);
+    for (range, last) in ranges.iter_mut().zip(previous) {
+        if range[1] == QUADS && range == last {
+            // Keep the group layout and draw count. Only the copy in
+            // flatten.wgsl gets a zero count.
+            range[0] = 0;
+        } else {
+            *last = *range;
+        }
+    }
+}
+
 struct PageTable {
     /// Section id of every block of the page.
     blocks: wgpu::Buffer,
@@ -152,6 +169,8 @@ pub struct Flat {
     ranges: wgpu::Buffer,
     range_capacity: u64,
     range_data: Vec<Range>,
+    /// Ranges last written to `indices`, before skipping unchanged quads.
+    previous_ranges: Vec<Range>,
     /// Segments of `range_data` by index source: (source, first range,
     /// ranges).
     segments: Vec<(Source, u64, u64)>,
@@ -718,6 +737,7 @@ impl Flat {
             ranges: buffer(device, "Flat section ranges", 16, storage_usage),
             range_capacity: 1,
             range_data: Vec::new(),
+            previous_ranges: Vec::new(),
             segments: Vec::new(),
             by_source_scratch: Vec::new(),
             empty: buffer(device, "No sorted indices", 16, storage_usage),
@@ -813,7 +833,12 @@ impl Flat {
     pub fn remove(&mut self, id: u32) {
         self.free_ids.push(id);
     }
+    /// The index buffer was replaced, or the last frame never ran.
+    pub(super) fn forget_indices(&mut self) {
+        self.previous_ranges.clear();
+    }
     pub fn clear(&mut self) {
+        self.forget_indices();
         self.pages.clear();
         self.looks.clear();
         self.looks_state = None;
@@ -1044,10 +1069,12 @@ impl Flat {
         }
         if let Some((capacity, buffer)) = new_indices {
             (self.index_capacity, self.indices) = (capacity, buffer);
+            self.forget_indices();
         }
         if let Some((capacity, buffer)) = new_calls {
             (self.phase2_call_capacity, self.phase2_calls) = (capacity, buffer);
         }
+        reuse_quads(&mut self.previous_ranges, &mut self.range_data);
         uploads.buffer(
             encoder,
             &self.ranges,
@@ -1936,22 +1963,12 @@ mod tests {
             return;
         };
         use wgpu::util::DeviceExt;
-        let (draws, pages, solid) = sample();
+        let (mut draws, pages, solid) = sample();
         let align = (u64::from(device.limits().min_storage_buffer_offset_alignment) / 16).max(1);
-        let sorted: [Vec<u32>; 2] = [
+        let mut sorted: [Vec<u32>; 2] = [
             (0..32).map(|i| (i * 7) % 32).collect(),
             (0..8).rev().collect(),
         ];
-        let indices = |d: &[u32; 5], sorted_page: Option<u32>| -> Vec<u32> {
-            (0..d[0])
-                .map(|k| {
-                    d[3] + match sorted_page {
-                        None => (k / 6) * 4 + [0, 1, 2, 0, 2, 3][(k % 6) as usize],
-                        Some(p) => sorted[p as usize][(d[2] + k) as usize],
-                    }
-                })
-                .collect()
-        };
         let storage = |entries: &[u32], usage| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
@@ -1961,7 +1978,7 @@ mod tests {
         };
         let none = wgpu::BufferUsages::empty();
         let sorted_buffers = [
-            storage(&sorted[0], none),
+            storage(&sorted[0], wgpu::BufferUsages::COPY_DST),
             storage(&sorted[1], none),
             storage(&[0; 4], none),
         ];
@@ -1994,9 +2011,27 @@ mod tests {
             device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             bytemuck::cast_slice(&read.slice(..).get_mapped_range().unwrap()).to_vec()
         };
-        // Without culling, then with the third and fourth draws in phase 2,
-        // of which the test saw only the fourth.
-        for phase1 in [solid, 2] {
+        // Reuse the output as meshes move, translucent indices change in
+        // place, and draws switch to phase 2 (only the fourth seen) and back.
+        let total: usize = draws.iter().map(|d| d[0] as usize).sum();
+        let out = storage(&vec![0; total], wgpu::BufferUsages::COPY_SRC);
+        let mut previous = Vec::new();
+        for (frame, phase1) in [solid, solid, 2, solid].into_iter().enumerate() {
+            if frame > 0 {
+                draws[0][3] += 64;
+                sorted[0].rotate_left(1);
+                queue.write_buffer(&sorted_buffers[0], 0, bytemuck::cast_slice(&sorted[0]));
+            }
+            let indices = |d: &[u32; 5], sorted_page: Option<u32>| -> Vec<u32> {
+                (0..d[0])
+                    .map(|k| {
+                        d[3] + match sorted_page {
+                            None => (k / 6) * 4 + [0, 1, 2, 0, 2, 3][(k % 6) as usize],
+                            Some(p) => sorted[p as usize][(d[2] + k) as usize],
+                        }
+                    })
+                    .collect()
+            };
             let (mut calls, mut ranges, mut segments, mut by_source) =
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let plan = plan(
@@ -2027,6 +2062,7 @@ mod tests {
                 .iter()
                 .map(|c| [0, 1, c.first, 0, 0])
                 .collect();
+            reuse_quads(&mut previous, &mut ranges);
             let range_buffer = storage(bytemuck::cast_slice(&ranges), none);
             let phase2_buffer = storage(
                 bytemuck::cast_slice(&[phase2.as_slice(), &[[0; 5]]].concat()),
@@ -2036,7 +2072,6 @@ mod tests {
                 bytemuck::cast_slice(&[phase2_calls.as_slice(), &[[0; 5]]].concat()),
                 wgpu::BufferUsages::COPY_SRC,
             );
-            let out = storage(&vec![0; plan.total as usize], wgpu::BufferUsages::COPY_SRC);
             let mut encoder = device.create_command_encoder(&Default::default());
             {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
