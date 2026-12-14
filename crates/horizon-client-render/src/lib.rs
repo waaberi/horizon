@@ -5,6 +5,7 @@ pub mod android_gamepad;
 pub mod android_runtime;
 pub mod assets;
 pub mod atlas_sources;
+pub mod atlas_stitch;
 pub mod audio;
 pub mod auth;
 pub mod autotune;

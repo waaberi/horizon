@@ -122,83 +122,6 @@ fn texture_metadata(section: &serde_json::Value) -> Option<()> {
     Some(())
 }
 
-#[derive(Default)]
-struct Region {
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-    entry: Option<usize>,
-    children: Vec<Region>,
-}
-impl Region {
-    fn new(x: u32, y: u32, w: u32, h: u32) -> Self {
-        Self {
-            x,
-            y,
-            w,
-            h,
-            ..Self::default()
-        }
-    }
-    /// `Stitcher.Region.add`: first fitting child, with vanilla's split order and no rotation.
-    fn add(&mut self, index: usize, w: u32, h: u32) -> bool {
-        if self.entry.is_some() || w > self.w || h > self.h {
-            return false;
-        }
-        if w == self.w && h == self.h {
-            self.entry = Some(index);
-            return true;
-        }
-        if self.children.is_empty() {
-            let (dw, dh) = (self.w - w, self.h - h);
-            self.children.push(Self::new(self.x, self.y, w, h));
-            if dw > 0 && dh > 0 {
-                if self.h.max(dw) >= self.w.max(dh) {
-                    self.children.push(Self::new(self.x, self.y + h, w, dh));
-                    self.children
-                        .push(Self::new(self.x + w, self.y, dw, self.h));
-                } else {
-                    self.children.push(Self::new(self.x + w, self.y, dw, h));
-                    self.children
-                        .push(Self::new(self.x, self.y + h, self.w, dh));
-                }
-            } else if dw == 0 {
-                self.children.push(Self::new(self.x, self.y + h, w, dh));
-            } else {
-                self.children.push(Self::new(self.x + w, self.y, dw, h));
-            }
-        }
-        self.children.iter_mut().any(|r| r.add(index, w, h))
-    }
-    fn gather(
-        &self,
-        entries: &[Entry],
-        size: [u32; 2],
-        padding: u32,
-        out: &mut HashMap<String, Rect>,
-    ) {
-        if let Some(i) = self.entry {
-            let (name, w, h) = &entries[i];
-            let (x, y) = (self.x + padding, self.y + padding);
-            out.insert(
-                super::sprite_name(name).to_owned(),
-                Rect {
-                    u0: x as f32 / size[0] as f32,
-                    v0: y as f32 / size[1] as f32,
-                    u1: (x + w) as f32 / size[0] as f32,
-                    v1: (y + h) as f32 / size[1] as f32,
-                    w: *w,
-                    h: *h,
-                },
-            );
-        }
-        for child in &self.children {
-            child.gather(entries, size, padding, out);
-        }
-    }
-}
-
 /// `Stitcher.stitch/expand`: mip level zero, padding from the filtering option.
 fn stitch(entries: &[Entry], padding: u32, maximum: u32) -> Option<HashMap<String, Rect>> {
     let mut order: Vec<_> = entries
@@ -215,46 +138,25 @@ fn stitch(entries: &[Entry], padding: u32, maximum: u32) -> Option<HashMap<Strin
             .then(a.3.cmp(b.3))
             .then(a.4.cmp(b.4))
     });
-    let mut regions: Vec<Region> = Vec::new();
-    let (mut width, mut height) = (0u32, 0u32);
-    let pow2 = |x: u32| if x == 0 { 0 } else { x.next_power_of_two() };
-    for (index, w, h, _, _) in order {
-        if regions.iter_mut().any(|r| r.add(index, w, h)) {
-            continue;
-        }
-        let (next_w, next_h) = (pow2(width.checked_add(w)?), pow2(height.checked_add(h)?));
-        let (can_w, can_h) = (next_w <= maximum, next_h <= maximum);
-        if !can_w && !can_h {
-            return None;
-        }
-        let (grow_w, grow_h) = (
-            can_w && pow2(width) != next_w,
-            can_h && pow2(height) != next_h,
+    let layout = horizon_client_render::atlas_stitch::stitch(
+        order.into_iter().map(|(index, w, h, _, _)| (index, [w, h])),
+        maximum,
+    )?;
+    let mut out = HashMap::with_capacity(entries.len());
+    for (index, [x, y]) in layout.placements() {
+        let (name, w, h) = &entries[index];
+        let (x, y) = (x + padding, y + padding);
+        out.insert(
+            super::sprite_name(name).to_owned(),
+            Rect {
+                u0: x as f32 / layout.width as f32,
+                v0: y as f32 / layout.height as f32,
+                u1: (x + w) as f32 / layout.width as f32,
+                v1: (y + h) as f32 / layout.height as f32,
+                w: *w,
+                h: *h,
+            },
         );
-        let horizontal = if grow_w != grow_h {
-            grow_w
-        } else {
-            can_w && pow2(width) <= pow2(height)
-        };
-        let mut region = if horizontal {
-            if height == 0 {
-                height = next_h;
-            }
-            let r = Region::new(width, 0, next_w - width, height);
-            width = next_w;
-            r
-        } else {
-            let r = Region::new(0, height, width, next_h - height);
-            height = next_h;
-            r
-        };
-        // Pinned expand ignores add's result for a sprite wider than the device limit.
-        region.add(index, w, h);
-        regions.push(region);
-    }
-    let mut out = HashMap::new();
-    for r in regions {
-        r.gather(entries, [width, height], padding, &mut out);
     }
     Some(out)
 }
