@@ -4,8 +4,6 @@ use crate::file_id::valid_export_name;
 use cap_fs_ext::DirExt;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
-#[cfg(not(target_os = "wasi"))]
-use cap_std::fs::DirBuilder;
 use cap_std::fs::{Dir, OpenOptions};
 use serde::Serialize;
 use std::fmt;
@@ -251,16 +249,15 @@ impl<'a> Staging<'a> {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|err| io::Error::other(err.to_string()))?;
         let name = format!(".export-{:032x}.tmp", u128::from_ne_bytes(nonce));
-        #[cfg(target_os = "wasi")]
-        export.create_dir(&name)?;
-        #[cfg(not(target_os = "wasi"))]
+        #[cfg(unix)]
         {
+            use cap_std::fs::{DirBuilder, DirBuilderExt as _};
             let mut builder = DirBuilder::new();
-            builder.recursive(false);
-            #[cfg(unix)]
-            cap_std::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.mode(0o700);
             export.create_dir_with(&name, &builder)?;
         }
+        #[cfg(not(unix))]
+        export.create_dir(&name)?;
         Self::open(export, &name)
     }
 
@@ -374,46 +371,49 @@ impl StagedFile<'_> {
     }
 
     fn publish_in(&mut self, destination: &Dir) -> io::Result<()> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsHandle as _;
-            horizon_threads::file_publish::rename_new(
-                self.file.as_handle(),
-                destination.as_handle(),
-                self.name,
-            )?;
-        }
-        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-        {
-            use rustix::fs::{RenameFlags, renameat_with};
-            use rustix::io::Errno;
-            match renameat_with(
-                self.staging,
-                self.name,
-                destination,
-                self.name,
-                RenameFlags::NOREPLACE,
-            ) {
-                Ok(()) => {}
-                Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "export filesystem does not support atomic no-replace rename",
-                    ));
-                }
-                Err(err) => return Err(err.into()),
-            }
-        }
-        #[cfg(not(any(
-            windows,
-            target_os = "linux",
-            target_os = "android",
-            target_vendor = "apple"
-        )))]
-        return Err(io::ErrorKind::Unsupported.into());
-
+        self.rename_new(destination)?;
         self.published = true;
         Ok(())
+    }
+
+    #[cfg(windows)]
+    fn rename_new(&self, destination: &Dir) -> io::Result<()> {
+        use std::os::windows::io::AsHandle as _;
+        horizon_threads::file_publish::rename_new(
+            self.file.as_handle(),
+            destination.as_handle(),
+            self.name,
+        )
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    fn rename_new(&self, destination: &Dir) -> io::Result<()> {
+        use rustix::fs::{RenameFlags, renameat_with};
+        use rustix::io::Errno;
+        renameat_with(
+            self.staging,
+            self.name,
+            destination,
+            self.name,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|error| match error {
+            Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP => io::Error::new(
+                io::ErrorKind::Unsupported,
+                "export filesystem does not support atomic no-replace rename",
+            ),
+            error => error.into(),
+        })
+    }
+
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple"
+    )))]
+    fn rename_new(&self, _destination: &Dir) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 

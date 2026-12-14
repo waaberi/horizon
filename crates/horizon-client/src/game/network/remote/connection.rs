@@ -4,6 +4,45 @@ use super::*;
 // The point generator reads a signature's types through named imports only, not the glob.
 use horizon_client::text::Text;
 
+impl ServicesKeys {
+    /// A connection uses both key sets, even when joining the integrated server.
+    fn request() -> Arc<std::sync::Mutex<Self>> {
+        use horizon_server_files::profiles;
+        use std::sync::Mutex;
+
+        // The browser bridge handles login, but doesn't expose the discovery service.
+        if cfg!(target_os = "wasi") {
+            return Arc::new(Mutex::new(Self::Missing));
+        }
+        let keys = Arc::new(Mutex::new(Self::Pending));
+        let slot = keys.clone();
+        let worker = std::thread::Builder::new()
+            .name("Services keys".into())
+            .spawn(move || {
+                let result = profiles::fetch_services_key_sets(&profiles::discovery_url());
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = match result {
+                    // Either set can arrive alone. Skins only need the property keys.
+                    Ok(sets)
+                        if sets.player_certificate.is_empty()
+                            && sets.profile_property.is_empty() =>
+                    {
+                        Self::Missing
+                    }
+                    Ok(sets) => Self::Ready(sets),
+                    Err(why) => {
+                        log::error!("Horizon: {why}");
+                        Self::Missing
+                    }
+                };
+            });
+        if let Err(error) = worker {
+            log::error!("Horizon: could not start services key lookup: {error}");
+            *keys.lock().unwrap_or_else(|e| e.into_inner()) = Self::Missing;
+        }
+        keys
+    }
+}
+
 impl Game<'_> {
     /// A `Holder<SoundEvent>` off the wire: an inline event's location, or
     /// the name of a registered one.
@@ -323,41 +362,7 @@ impl Game<'_> {
         // The chat's tree until the server sends its own, or forever when it
         // sends none: the game's own, plus the commands native mods own.
         let chat_tree = self.chat_tree_for(None);
-        // Minecraft.services() has the keys wherever the game is played, single player's own
-        // server included: its guests' chat keys are checked against the
-        // player-certificate keys, and remote profiles' `textures`
-        // properties against the profile-property keys.
-        #[cfg(target_os = "wasi")]
-        let services_keys = Arc::new(std::sync::Mutex::new(ServicesKeys::Missing));
-        #[cfg(not(target_os = "wasi"))]
-        let services_keys = Arc::new(std::sync::Mutex::new(ServicesKeys::Pending));
-        #[cfg(not(target_os = "wasi"))]
-        {
-            let slot = services_keys.clone();
-            let _ = std::thread::Builder::new()
-                .name("Services keys".into())
-                .spawn(move || {
-                    use horizon_server_files::profiles;
-                    let keys = profiles::fetch_services_key_sets(&profiles::discovery_url());
-                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = match keys {
-                        // Settled when either set landed, so profile-property
-                        // keys can settle skins even with no certificate keys;
-                        // `canValidateProfileKeys()` still checks the
-                        // player-certificate set alone downstream.
-                        Ok(sets)
-                            if !sets.player_certificate.is_empty()
-                                || !sets.profile_property.is_empty() =>
-                        {
-                            ServicesKeys::Ready(sets)
-                        }
-                        Ok(_) => ServicesKeys::Missing,
-                        Err(why) => {
-                            log::error!("Horizon: {why}");
-                            ServicesKeys::Missing
-                        }
-                    };
-                });
-        }
+        let services_keys = ServicesKeys::request();
         self.ui.registries.selector_tokens.clear();
         self.replay.connections += 1;
         self.remote = Some(Remote {
