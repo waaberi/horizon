@@ -103,8 +103,8 @@ for Microsoft sign-in.
 web/bridge/target/release/horizon-browser-bridge --launcher /path/to/horizon-launcher
 ```
 
-This mode is local to this computer. Without server arguments the player
-can enter public server addresses in the game. To restrict destinations
+Without server arguments the player can enter public server addresses in
+the game. To restrict destinations
 or reach a private server, list the allowed addresses after the launcher
 path. The browser never selects an executable or a file on the host.
 
@@ -190,7 +190,23 @@ Guest and invitation sessions last up to eight hours and end on restart.
 Realms, LAN discovery, signed chat and custom server login flows are
 outside the current bridge.
 
-### Private hosting
+### HTTPS reverse proxies
+
+The local static host and the bridge can run behind one TLS proxy. Set
+`HORIZON_BROWSER_ORIGIN` on **both** processes to the exact external origin,
+such as `https://play.example.org`, with no trailing slash. Route the proxy
+to the static host's loopback port. Preserve the Host and Origin headers
+and allow WebSocket upgrades. The bridge still checks the origin of
+sign-in requests and sockets. With `--launcher`, each browser gets an
+isolated Microsoft sign-in.
+
+**Play offline** and game files are available without a Microsoft account.
+Anyone who can reach the endpoint can download the prepared files.
+Control access at the proxy. Worlds and settings stay in that browser
+profile at that origin. Changing from localhost to HTTPS gives the game
+separate storage.
+
+### Separate static hosting
 
 Place a private HTTPS endpoint in front of the static directory or CDN
 and the bridge. The local Rust static host is optional here. One hostname

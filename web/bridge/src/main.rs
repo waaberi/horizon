@@ -415,7 +415,7 @@ fn router(app: Shared) -> Router {
 }
 
 // The origin identifies the browser-facing site, not this internal listener.
-// Keep local-only sign-in modes restricted to a canonical loopback site.
+// Guest names are only for local testing.
 fn local_origin(origin: &str) -> Result<bool, &'static str> {
     let error = "Set HORIZON_BROWSER_ORIGIN to the exact HTTPS site origin or local HTTP origin.";
     let url = reqwest::Url::parse(origin).map_err(|_| error)?;
@@ -439,7 +439,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "{USAGE}\n\n--guest              Enable guest names on localhost only.\n--launcher PATH      Offer sign-in in the local web launcher (Linux). With no hosts, allow public servers.\n--session-file PATH  Start a personal game with a read-once Horizon session.\n--session-stdin      Accept the same session on standard input.\n\nSee docs/browser.md for Microsoft sign-in and private invitations."
+                    "{USAGE}\n\n--guest              Enable guest names on localhost only.\n--launcher PATH      Offer sign-in in the web launcher (Linux). With no hosts, allow public servers.\n--session-file PATH  Start a personal game with a read-once Horizon session.\n--session-stdin      Accept the same session on standard input.\n\nSee docs/browser.md for Microsoft sign-in and private invitations."
                 );
                 return Ok(());
             }
@@ -481,7 +481,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let http = auth::Services::new()?;
     let provider = match input {
         None => Provider::configured(guest)?,
-        Some(input) => input.provider(local)?,
+        Some(input) => input.provider()?,
     };
     let store = if matches!(provider, Provider::Device(_) | Provider::Microsoft { .. }) {
         let path = env::var_os("HORIZON_BROWSER_STATE")

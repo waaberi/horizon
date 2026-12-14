@@ -238,7 +238,7 @@ async fn bridge_serves_accounts_without_serving_any_browser_files() {
 }
 
 #[test]
-fn personal_modes_only_accept_a_canonical_local_frontend() {
+fn frontend_requires_a_canonical_https_or_local_http_origin() {
     assert_eq!(local_origin("http://localhost:43865"), Ok(true));
     assert_eq!(local_origin("http://127.0.0.1:3000"), Ok(true));
     assert_eq!(local_origin("https://play.example.org"), Ok(false));
@@ -721,8 +721,7 @@ case "$*" in
 esac
 "#).unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(Input::Launcher(launcher.clone()).provider(false).is_err());
-    (folder, Input::Launcher(launcher).provider(true).unwrap())
+    (folder, Input::Launcher(launcher).provider().unwrap())
 }
 
 impl Site {
@@ -768,7 +767,7 @@ async fn personal_browser_renews_after_restart_and_sign_out_forgets_the_account(
     assert_eq!(site.profile(&session).await["name"], "Alex");
     let restart = || {
         Input::Launcher(folder.path().join("test-launcher"))
-            .provider(true)
+            .provider()
             .unwrap()
     };
     let site = site.restart(restart()).await;

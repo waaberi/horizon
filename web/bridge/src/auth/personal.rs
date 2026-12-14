@@ -1,5 +1,5 @@
-//! Local UI for one personal Horizon Launcher. A user action starts a fresh
-//! sign-in, and only its initiating browser gets the launcher's public prompt.
+//! Each device sign-in starts Horizon Launcher in a fresh, isolated profile.
+//! Only its initiating browser gets the launcher's public prompt.
 //! Never read the desktop profile or make a session file available over HTTP.
 use super::{AuthSession, Result, Value, game};
 use std::{

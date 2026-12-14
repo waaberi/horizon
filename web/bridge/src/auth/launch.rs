@@ -11,11 +11,8 @@ pub enum Input {
 }
 
 impl Input {
-    pub fn provider(self, local: bool) -> std::result::Result<super::Provider, String> {
+    pub fn provider(self) -> std::result::Result<super::Provider, String> {
         let session = match self {
-            Self::Launcher(_) if !local => {
-                return Err("Personal sign-in is only available on localhost.".into());
-            }
             #[cfg(target_os = "linux")]
             Self::Launcher(path) => {
                 let path = path

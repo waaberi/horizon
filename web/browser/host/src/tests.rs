@@ -22,17 +22,31 @@ async fn page(router: &Router, path: &str) -> String {
 }
 
 #[tokio::test]
+async fn proxy_keeps_offline_play_on_the_configured_https_host() {
+    let site = tempfile::tempdir().unwrap();
+    fs::write(site.path().join("index.html"), "game").unwrap();
+    let hosts = site_hosts(3000, Some("https://play.example.org")).unwrap();
+    let host = router(site.path().into(), hosts, Some(3001));
+    let offline = Request::get("/index.html?offline").header(header::HOST, "play.example.org");
+    let reply = response(&host, offline).await;
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.headers()["cross-origin-opener-policy"], "same-origin");
+    let other = get("/index.html").header("x-forwarded-host", "play.example.org");
+    assert_eq!(response(&host, other).await.status(), 403);
+}
+
+#[tokio::test]
 async fn both_modes_use_the_same_static_game_without_a_running_backend() {
     let site = tempfile::tempdir().unwrap();
     fs::write(site.path().join("index.html"), "game").unwrap();
     fs::write(site.path().join("launcher.html"), "launcher").unwrap();
     fs::write(site.path().join("session"), "private").unwrap();
-    let single = router(site.path().into(), 3000, None);
+    let single = router(site.path().into(), site_hosts(3000, None).unwrap(), None);
     assert_eq!(page(&single, "/?world=Test").await, "game");
     assert_eq!(response(&single, get("/session")).await.status(), 404);
 
     // Port zero cannot be a TCP listener. Both pages still have to work.
-    let multi = router(site.path().into(), 3000, Some(0));
+    let multi = router(site.path().into(), site_hosts(3000, None).unwrap(), Some(0));
     let failed = response(&multi, get("/session")).await;
     assert_eq!(failed.status(), 503);
     assert_eq!(failed.headers()["cache-control"], "no-store");
@@ -46,7 +60,7 @@ async fn compressed_wasm_keeps_its_type_isolation_and_cache_validator() {
     let site = tempfile::tempdir().unwrap();
     fs::write(site.path().join("horizon.wasm"), "plain").unwrap();
     fs::write(site.path().join("horizon.wasm.br"), "compressed").unwrap();
-    let host = router(site.path().into(), 3000, None);
+    let host = router(site.path().into(), site_hosts(3000, None).unwrap(), None);
     let wasm = || get("/horizon.wasm").header(header::ACCEPT_ENCODING, "br");
     let reply = response(&host, wasm()).await;
     assert_eq!(reply.status(), 200);
@@ -73,7 +87,7 @@ async fn only_content_addressed_media_is_immutable_and_private_files_are_hidden(
     fs::write(media.join(&name), "music").unwrap();
     fs::write(media.join("secrets.bin"), "private").unwrap();
     fs::write(site.path().join("invites"), "private").unwrap();
-    let host = router(site.path().into(), 3000, None);
+    let host = router(site.path().into(), site_hosts(3000, None).unwrap(), None);
     let reply = response(&host, get(&format!("/media/{name}"))).await;
     assert_eq!(reply.status(), 200);
     assert_eq!(

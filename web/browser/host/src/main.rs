@@ -20,7 +20,7 @@ const CSP: &str = "default-src 'self'; img-src 'self' data:; script-src 'self' '
 
 #[derive(Clone)]
 struct Site {
-    hosts: [HeaderValue; 2],
+    hosts: Vec<HeaderValue>,
     bridge: Option<u16>,
 }
 
@@ -98,14 +98,32 @@ async fn serve(State(site): State<Site>, mut request: Request, next: Next) -> Re
     response
 }
 
-fn router(root: PathBuf, port: u16, bridge: Option<u16>) -> Router {
-    let site = Site {
-        hosts: [
+// A TLS proxy such as Funnel preserves the browser's original Host header.
+// Match an explicitly configured site, never a forwarded host supplied by a client.
+fn site_hosts(port: u16, origin: Option<&str>) -> Result<Vec<HeaderValue>, &'static str> {
+    let Some(origin) = origin else {
+        return Ok(vec![
             format!("localhost:{port}").parse().unwrap(),
             format!("127.0.0.1:{port}").parse().unwrap(),
-        ],
-        bridge,
+        ]);
     };
+    let error = "Set HORIZON_BROWSER_ORIGIN to the exact HTTPS site origin or local HTTP origin.";
+    let url = origin.parse::<Uri>().map_err(|_| error)?;
+    let authority = url.authority().ok_or(error)?;
+    if authority.as_str().contains('@')
+        || origin != format!("{}://{authority}", url.scheme_str().ok_or(error)?)
+    {
+        return Err(error);
+    }
+    match (url.scheme_str(), url.host()) {
+        (Some("https"), Some(_)) | (Some("http"), Some("127.0.0.1" | "localhost")) => (),
+        _ => return Err(error),
+    }
+    Ok(vec![authority.as_str().parse().map_err(|_| error)?])
+}
+
+fn router(root: PathBuf, hosts: Vec<HeaderValue>, bridge: Option<u16>) -> Router {
+    let site = Site { hosts, bridge };
     let files = ServeDir::new(root)
         .append_index_html_on_directories(false)
         .precompressed_br()
@@ -163,7 +181,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if bridge.is_some_and(|p| p == 0 || p == port) {
         return Err("Choose a separate, nonzero multiplayer port.".into());
     }
-    println!("Horizon ready at http://localhost:{port}/");
-    axum::serve(listener, router(root, port, bridge)).await?;
+    let origin = env::var("HORIZON_BROWSER_ORIGIN").ok();
+    let hosts = site_hosts(port, origin.as_deref())?;
+    let url = origin.unwrap_or_else(|| format!("http://localhost:{port}"));
+    println!("Horizon ready at {url}/");
+    axum::serve(listener, router(root, hosts, bridge)).await?;
     Ok(())
 }
