@@ -2,12 +2,13 @@
 
 #[path = "guest_stack_constants.rs"]
 mod constants;
-#[cfg(not(target_os = "wasi"))]
-pub use constants::GUEST_STACK_BYTES;
 pub use constants::HOST_HEADROOM;
-/// The browser never loads native guest code. Its pthread stacks share a 32-bit heap.
-#[cfg(target_os = "wasi")]
-pub const GUEST_STACK_BYTES: usize = 0;
+/// Browser threads share a 32-bit heap and never enter native guest code.
+pub const GUEST_STACK_BYTES: usize = if cfg!(target_os = "wasi") {
+    0
+} else {
+    constants::GUEST_STACK_BYTES
+};
 
 /// Spawn guarantees the reservation even on platforms without a stack-size query.
 pub fn builder() -> std::thread::Builder {
