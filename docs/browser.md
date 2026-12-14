@@ -80,12 +80,13 @@ If the bridge stops, the launcher still offers **Play offline**. Without
 `--bridge-port`, the site opens the game directly and makes no sign-in
 request.
 
-The site listens on port 3000 and forwards only account requests and the
-game WebSocket to the bridge on `127.0.0.1:3001`. The bridge needs no site
-directory, JavaScript, WASM or game resources. It resolves Java server
-addresses, checks the profile and multiplayer privileges, and authorizes
-encrypted login. Packet compression, world rendering and input stay in
-the browser. Keep both services running for multiplayer.
+The site listens on port 3000 and forwards account requests, server pack
+downloads and the game WebSocket to the bridge on `127.0.0.1:3001`. The
+bridge needs no site directory, JavaScript, WASM or game resources. It
+resolves Java server addresses, checks the profile and multiplayer
+privileges, and authorizes encrypted login. Packet compression, world
+rendering and input stay in the browser. Keep both services running for
+multiplayer.
 
 For a different site port, use `--port` on the static host and set
 `HORIZON_BROWSER_ORIGIN` on the bridge to the exact front-end URL
@@ -317,7 +318,9 @@ lose changes since the last save.
 
 Press **F2** to download a PNG screenshot. To keep a copy of a world outside
 the browser, choose **Singleplayer**, select the world, then choose
-**Edit → Make Backup**. Horizon offers the completed ZIP as a local download.
+**Edit → Make Backup**. Horizon offers the completed ZIP as a download before
+storing a copy in the browser. If you see a backup error because the browser
+ran out of space, check your downloads for the ZIP.
 Keep the ZIP somewhere safe before clearing site data or changing profiles.
 
 To launch a particular local world, open
@@ -350,6 +353,10 @@ existing installation, run `python3 tools/browser.py pack --precompress`
 and `python3 tools/browser.py install` together before serving it.
 Set `HORIZON_BROWSER_SITE` to an absolute path to build, test or serve a
 separate copy. The build tool and local static host default to `.local/browser`.
+For a running site, stage the complete build in a separate directory and
+switch between launches. Each launch needs matching scripts, WASM and
+resources. In particular, `resources.json` defines the file boundaries in
+`resources.bin`. Even packs of the same size can have different boundaries.
 `serve` runs the [Rust static host](../web/browser/host/) with Cargo.
 For an existing binary, set `HORIZON_BROWSER_HOST` to its absolute path
 or run it directly with the same port flags. The first build needs Cargo's
@@ -379,6 +386,9 @@ settings of your regular browser.
 ```sh
 chromium-browser --enable-features=Vulkan --user-data-dir="$PWD/.local/browser-profile" http://localhost:3000/
 ```
+
+If the browser loses the WebGPU device during play, Horizon tries to save
+and close the world. Choose **Reload** to start with a fresh device.
 
 ### Frame rate and display
 
