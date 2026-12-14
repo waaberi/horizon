@@ -2,7 +2,7 @@
 //! defaults, `key_<name>:key.keyboard.x` persistence, display names, and the
 //! translation of rebound physical keys back to the default keys the game
 //! logic listens for.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use winit::{event::MouseButton, keyboard::KeyCode};
 
 /// (name, default key, category) in Options.keyMappings order.
@@ -402,17 +402,19 @@ pub fn raw_key_code(physical: winit::keyboard::PhysicalKey) -> u32 {
     }
 }
 
-/// Current bindings by mapping name.
+/// Settings and the browser's shortcut cache share a snapshot until a rebind.
+/// Comparing an unchanged snapshot avoids walking every mapping each frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyBinds {
-    keys: BTreeMap<&'static str, String>,
+    keys: Arc<BTreeMap<&'static str, String>>,
 }
 impl Default for KeyBinds {
     fn default() -> Self {
+        let keys = all_mappings()
+            .map(|(n, d, _)| (*n, (*d).to_owned()))
+            .collect();
         Self {
-            keys: all_mappings()
-                .map(|(n, d, _)| (*n, (*d).to_owned()))
-                .collect(),
+            keys: Arc::new(keys),
         }
     }
 }
@@ -451,7 +453,7 @@ impl KeyBinds {
     }
     pub fn set(&mut self, name: &str, key: &str) {
         if let Some((n, _, _)) = all_mappings().find(|m| m.0 == name) {
-            self.keys.insert(n, key.to_owned());
+            Arc::make_mut(&mut self.keys).insert(n, key.to_owned());
         }
     }
     /// Publish these bindings as the ones `keybind` text components show
