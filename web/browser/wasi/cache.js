@@ -11,6 +11,8 @@ export function recentFiles(evict) {
   }
   function keep(file, size) {
     remove(file);
+    // An oversized backup cannot stay in the cache even if we empty it.
+    if (size > LIMIT) return evict(file);
     sizes.set(file, size);
     bytes += size;
     while (bytes > LIMIT) {

@@ -12,7 +12,7 @@ const decoder = new TextDecoder('utf-8', { fatal: true });
 export const PAGE = 65536;
 
 export function mount({ memory, assets, stored, readFile, changed, flush, download, worldOpen }) {
-  let inode = 0n, nextFd = 4;
+  let inode = 0n, nextFd = 4, lastSessionClose;
   const fds = new Map();
   const sessions = new Map();
   const now = () => BigInt(Date.now()) * 1000000n;
@@ -301,8 +301,11 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
       if (file.opens && --file.opens === 0) park(file);
       if (sessions.get(file) === fd) {
         sessions.delete(file);
+        // Another world can close while this save is still in IndexedDB.
+        // Only its own final flush can dismiss the warning.
+        lastSessionClose = fd;
         return flush().then(() => {
-          if (!sessions.size) worldOpen(false);
+          if (!sessions.size && lastSessionClose === fd) worldOpen(false);
           return 0;
         });
       }
@@ -363,15 +366,18 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
         save(file);
       } else if ((oflags & CREATE) && (oflags & EXCLUSIVE)) throw EXIST;
       if ((oflags & OPEN_DIR) && !file.children) throw NOTDIR;
+      if ((rights & WRITE) || (oflags & TRUNCATE)) {
+        if (file.children) throw ISDIR;
+        writable(file);
+      }
+      // Discard an unloaded tail on replacement. Join an in-flight read so
+      // its result cannot overwrite bytes written after the truncate.
+      if ((oflags & TRUNCATE) && !file.loading) file.read = null;
       if (file.read) return load(file).then(() => invoke('path_open', [...arguments]), error => {
         // A missing optional asset can be retried on the next open.
         if (file.media) return IO;
         throw error;
       });
-      if ((rights & WRITE) || (oflags & TRUNCATE)) {
-        if (file.children) throw ISDIR;
-        writable(file);
-      }
       idle.remove(file);
       if (oflags & TRUNCATE) {
         resize(file, 0);

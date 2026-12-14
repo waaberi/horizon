@@ -96,7 +96,13 @@ fn main() {
     assert_eq!(fs::metadata("/resources/unused.ogg").unwrap().len(), 4);
     assert_eq!(fs::read("/resources/music.ogg").unwrap(), b"song");
     assert_eq!(fs::read("/resources/hit.ogg").unwrap(), b"hit");
-    assert!(fs::write("/resources/test", b"overwritten").is_err());
+    // Reject writes without trying to fetch an unavailable sound.
+    for path in ["/resources/test", "/resources/unused.ogg"] {
+        assert_eq!(
+            fs::write(path, b"overwritten").unwrap_err().kind(),
+            std::io::ErrorKind::ReadOnlyFilesystem
+        );
+    }
     let mode = env::args().nth(1).unwrap();
     server_pack(mode == "create");
     if mode == "create" {
@@ -177,11 +183,12 @@ fn main() {
             assert_eq!(&end, b"more");
             drop(track);
 
-            // Another descriptor still references this region. Force enough
-            // closed files through the cache to evict older persisted tails.
+            // Another descriptor still references this region. Fill the cache
+            // before replacing the file with one too large to keep at all.
             let mut held = fs::File::open(&region).unwrap();
             drop(fs::File::open(&region).unwrap());
             let large = vec![25; 20 << 20];
+            fs::write("large.bin", &large[..16 << 20]).unwrap();
             fs::write("large.bin", &large).unwrap();
             assert_eq!(fs::read("large.bin").unwrap(), large);
             let mut tail = [0; 4];
