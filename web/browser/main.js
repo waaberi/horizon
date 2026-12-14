@@ -115,7 +115,9 @@ async function start() {
   function createWorker(name) {
     const worker = new Worker(url, { type: 'module', name });
     workers.add(worker);
-    worker.onerror = e => stop(new Error(e.message || 'A game worker stopped'));
+    const failed = e => stop(new Error(e.message || 'A game worker stopped'));
+    worker.addEventListener('error', failed);
+    worker.addEventListener('messageerror', failed);
     worker.onmessage = ({ data }) => {
       if (signal.aborted || data.horizonWindow) return;
       if (data.pixels) {
@@ -129,8 +131,14 @@ async function start() {
         // even when WebGPU presentation itself needed the readback path.
         canvas.getContext('2d', { alpha: false }).putImageData(image, 0, 0);
         worker.postMessage({ recycle: pixels }, [pixels.buffer]);
-      } else if (data.spawn) spawn(data.spawn);
-      else if (data.gpuRelease !== undefined) root.postMessage(data);
+      } else if (data.spawn) {
+        // Rust already has a thread ID. A failed dispatch would strand its join.
+        try {
+          spawn(data.spawn);
+        } catch (error) {
+          stop(error);
+        }
+      } else if (data.gpuRelease !== undefined) root.postMessage(data);
       else if (data.frame) {
         loading.hidden = true;
         canvas.focus({ preventScroll: true });

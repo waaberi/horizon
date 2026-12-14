@@ -17,11 +17,13 @@ export async function startFileSystem({
     for (const { reject } of pending.values()) reject(error);
     pending.clear();
   }
-  worker.onerror = event => {
+  function failed(event) {
     const error = new Error(event.message || 'Filesystem worker stopped');
     terminate(error);
     onError(error);
-  };
+  }
+  worker.addEventListener('error', failed);
+  worker.addEventListener('messageerror', failed);
   worker.onmessage = ({ data: { id, error, file, worldOpen, progress, bundle } }) => {
     if (progress) return onProgress?.(progress);
     if (file) return onDownload?.(file);

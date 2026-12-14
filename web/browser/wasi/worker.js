@@ -134,7 +134,10 @@ function commit() {
   });
 }
 
+// Report to the page even if the message containing the reply buffer failed.
+self.onmessageerror = () => postMessage({ error: 'The filesystem could not read a worker message' });
 function connect({ port, reply }) {
+  port.onmessageerror = self.onmessageerror;
   port.onmessage = async ({ data }) => {
     const [op, ...args] = data;
     let result;

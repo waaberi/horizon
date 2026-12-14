@@ -73,6 +73,7 @@ async function run({ module, memory, ids, connection, pack, index, canvas, power
   }
 }
 
+self.onmessageerror = () => postMessage({ error: 'A game worker could not read its startup data' });
 addEventListener('message', async ({ data }) => {
   if (data.prepared) return prepared.resolve();
   if (!data.module) return;
