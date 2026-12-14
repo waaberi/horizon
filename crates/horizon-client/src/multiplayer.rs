@@ -87,7 +87,8 @@ fn player_list(players: &serde_json::Value, online: i64) -> Vec<Text> {
     }
     lines
 }
-type Pings = Arc<Mutex<HashMap<String, Ping>>>;
+type PingResults = Mutex<HashMap<String, Ping>>;
+type Pings = Arc<PingResults>;
 /// A saved server being dragged: where it is now, and whether it moved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Held {
@@ -219,6 +220,8 @@ impl DisconnectBack {
     }
 }
 mod page;
+#[cfg(any(test, target_os = "wasi"))]
+mod ping_queue;
 
 /// `DisconnectedScreen`'s title: which of vanilla's listeners saw the connection end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -404,95 +407,106 @@ fn ping_all(servers: &[ServerEntry], pings: &Pings, icons: &Icons, file: &Path) 
         {
             icons.lock().unwrap().insert(address.clone(), pixels);
         }
-        let (pings, icons, file) = (pings.clone(), icons.clone(), file.to_owned());
-        let _ = std::thread::Builder::new()
-            .name("horizon-ping".into())
-            .spawn(move || {
-                let result = match crate::net::ping(&address, Duration::from_secs(5)) {
-                    Ok((json, ms)) => {
-                        let motd = crate::component::to_text(&json["description"], &mut |s| {
-                            Text::literal(s)
-                        });
-                        let players = json["players"].as_object().map(|p| {
-                            (
-                                p.get("online").and_then(|n| n.as_i64()).unwrap_or(0),
-                                p.get("max").and_then(|n| n.as_i64()).unwrap_or(0),
-                            )
-                        });
-                        let player_list = players
-                            .map(|(online, _)| player_list(&json["players"], online))
-                            .unwrap_or_default();
-                        let version = json["version"]["name"].as_str().unwrap_or("?").to_owned();
-                        // ServerStatus.version absent: `multiplayer.status.old`
-                        // and protocol 0.
-                        let protocol = json["version"]["protocol"].as_i64().unwrap_or(0);
-                        let version_text = if json["version"].is_object() {
-                            Text::literal(version.clone())
-                        } else {
-                            Text::translate("multiplayer.status.old", &[])
+        let (list, icons, file) = (Arc::downgrade(pings), icons.clone(), file.to_owned());
+        let ping = move || {
+            let status = crate::net::ping(&address, Duration::from_secs(5));
+            if cfg!(target_os = "wasi") && list.strong_count() == 0 {
+                // Don't spend another socket on a legacy retry after leaving the list.
+                return;
+            }
+            let result = match status {
+                Ok((json, ms)) => {
+                    let motd =
+                        crate::component::to_text(&json["description"], &mut |s| Text::literal(s));
+                    let players = json["players"].as_object().map(|p| {
+                        (
+                            p.get("online").and_then(|n| n.as_i64()).unwrap_or(0),
+                            p.get("max").and_then(|n| n.as_i64()).unwrap_or(0),
+                        )
+                    });
+                    let player_list = players
+                        .map(|(online, _)| player_list(&json["players"], online))
+                        .unwrap_or_default();
+                    let version = json["version"]["name"].as_str().unwrap_or("?").to_owned();
+                    // ServerStatus.version absent: `multiplayer.status.old`
+                    // and protocol 0.
+                    let protocol = json["version"]["protocol"].as_i64().unwrap_or(0);
+                    let version_text = if json["version"].is_object() {
+                        Text::literal(version.clone())
+                    } else {
+                        Text::translate("multiplayer.status.old", &[])
+                    };
+                    // A new favicon replaces the saved one (an invalid one
+                    // clears it) and servers.dat is saved again.
+                    if let Some(png) = favicon_bytes(&json) {
+                        let encoded = crate::lan::base64(&png);
+                        let pixels = icon_pixels(&png);
+                        match &pixels {
+                            Some(p) => icons.lock().unwrap().insert(address.clone(), p.clone()),
+                            None => icons.lock().unwrap().remove(&address),
                         };
-                        // A new favicon replaces the saved one (an invalid one
-                        // clears it) and servers.dat is saved again.
-                        if let Some(png) = favicon_bytes(&json) {
-                            let encoded = crate::lan::base64(&png);
-                            let pixels = icon_pixels(&png);
-                            match &pixels {
-                                Some(p) => icons.lock().unwrap().insert(address.clone(), p.clone()),
-                                None => icons.lock().unwrap().remove(&address),
-                            };
-                            // ServerData.validateIcon: up to 1024x1024 is kept,
-                            // though only a 64x64 icon is drawn.
-                            let icon = valid_icon(&png).then_some(encoded);
-                            if icon != saved {
-                                save_icon(&file, &address, icon);
-                            }
-                        }
-                        // OnlineServerEntry: SUCCESSFUL only for this game's protocol.
-                        let joinable = protocol == i64::from(horizon_protocol::PROTOCOL_VERSION)
-                            || (crate::net::older_servers_enabled()
-                                && i32::try_from(protocol)
-                                    .ok()
-                                    .and_then(
-                                        horizon_protocol::adapter::ServerVersion::from_protocol,
-                                    )
-                                    .is_some());
-                        if joinable {
-                            Ping::Ok {
-                                motd,
-                                players,
-                                player_list,
-                                ms,
-                                version,
-                            }
-                        } else {
-                            Ping::Incompatible {
-                                motd,
-                                players,
-                                player_list,
-                                version: version_text,
-                            }
+                        // ServerData.validateIcon: up to 1024x1024 is kept,
+                        // though only a 64x64 icon is drawn.
+                        let icon = valid_icon(&png).then_some(encoded);
+                        if icon != saved {
+                            save_icon(&file, &address, icon);
                         }
                     }
-                    // ServerStatusPinger.pingServer: an empty resolution calls
-                    // onPingFailed and attempts no connection, so no legacy ping.
-                    Err(e) if e.is_unknown_host() => Ping::Unresolved,
-                    // ClientStatusPacketListener.onDisconnect without a
-                    // status: pingLegacyServer.
-                    Err(e) => match crate::net::ping_legacy(&address, Duration::from_secs(5)) {
-                        Ok(legacy) => Ping::Incompatible {
-                            motd: Text::literal(legacy.motd),
-                            players: Some((
-                                i64::from(legacy.players),
-                                i64::from(legacy.max_players),
-                            )),
-                            player_list: Vec::new(),
-                            version: Text::literal(legacy.version),
-                        },
-                        Err(_) => Ping::Failed(e.to_string()),
+                    // OnlineServerEntry: SUCCESSFUL only for this game's protocol.
+                    let joinable = protocol == i64::from(horizon_protocol::PROTOCOL_VERSION)
+                        || (crate::net::older_servers_enabled()
+                            && i32::try_from(protocol)
+                                .ok()
+                                .and_then(horizon_protocol::adapter::ServerVersion::from_protocol)
+                                .is_some());
+                    if joinable {
+                        Ping::Ok {
+                            motd,
+                            players,
+                            player_list,
+                            ms,
+                            version,
+                        }
+                    } else {
+                        Ping::Incompatible {
+                            motd,
+                            players,
+                            player_list,
+                            version: version_text,
+                        }
+                    }
+                }
+                // ServerStatusPinger.pingServer: an empty resolution calls
+                // onPingFailed and attempts no connection, so no legacy ping.
+                Err(e) if e.is_unknown_host() => Ping::Unresolved,
+                // ClientStatusPacketListener.onDisconnect without a
+                // status: pingLegacyServer.
+                Err(e) => match crate::net::ping_legacy(&address, Duration::from_secs(5)) {
+                    Ok(legacy) => Ping::Incompatible {
+                        motd: Text::literal(legacy.motd),
+                        players: Some((i64::from(legacy.players), i64::from(legacy.max_players))),
+                        player_list: Vec::new(),
+                        version: Text::literal(legacy.version),
                     },
-                };
-                pings.lock().unwrap().insert(address, result);
-            });
+                    Err(_) => Ping::Failed(e.to_string()),
+                },
+            };
+            if let Some(list) = list.upgrade() {
+                list.lock().unwrap().insert(address, result);
+            }
+        };
+        #[cfg(target_os = "wasi")]
+        let worker = ping_queue::submit(pings, ping);
+        #[cfg(not(target_os = "wasi"))]
+        let worker = std::thread::Builder::new()
+            .name("horizon-ping".into())
+            .spawn(ping);
+        if let Err(error) = worker {
+            pings
+                .lock()
+                .unwrap()
+                .insert(s.ip.clone(), Ping::Failed(error.to_string()));
+        }
     }
 }
 /// Save the list after a move or delete, keeping the icons pings stored in
