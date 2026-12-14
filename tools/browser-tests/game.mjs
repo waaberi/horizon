@@ -166,8 +166,15 @@ try {
   await page.keyboard.press('F11');
   await page.waitForFunction(() => document.fullscreenElement === document.querySelector('#game'));
   const spawnPosition = await location();
-  await page.keyboard.press('ControlLeft+w', { delay: 800 });
+  await page.keyboard.down('ControlLeft');
+  await page.keyboard.down('w');
+  await page.waitForTimeout(800);
+  await page.keyboard.up('ControlLeft');
+  // A busy worker can batch a timed press and release into one frame.
+  // F3+C confirms it processed Ctrl+W. Keep walking for a few ticks.
+  await location();
   await page.waitForTimeout(600);
+  await page.keyboard.up('w');
   const start = await location();
   assert.ok(start[2] > spawnPosition[2] + 0.5, 'Fullscreen Ctrl+W did not move forward');
   await page.keyboard.press('Escape');
