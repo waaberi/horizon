@@ -86,7 +86,7 @@ function copiedFrames(device, display) {
   }
 }
 
-export async function createGpu({ canvas, memory, release, display, fail = reportError, powerPreference = "high-performance" }) {
+export async function createGpu({ canvas, memory, release, display, powerPreference = "high-performance" }) {
   if (!canvas) {
     return {
       horizon_gpu: new Proxy({}, {
@@ -127,6 +127,10 @@ export async function createGpu({ canvas, memory, release, display, fail = repor
   });
 
   const events = [];
+  let failure;
+  function fail(error) {
+    failure ??= error;
+  }
   function errorMessage(error) {
     if (!error) return "";
     const kind = error instanceof GPUOutOfMemoryError ? "out-of-memory"
@@ -141,7 +145,9 @@ export async function createGpu({ canvas, memory, release, display, fail = repor
   });
   device.lost.then(reason => {
     events.push(`lost:${reason.message}`);
-    fail(new Error(`WebGPU device lost: ${reason.message}`));
+    // A pending readback can reject before loss is delivered. Prefer the
+    // device diagnosis to the resulting map or queue cancellation.
+    failure = new Error(`WebGPU device lost: ${reason.message}`);
   });
 
   let next = 1;
@@ -294,7 +300,7 @@ export async function createGpu({ canvas, memory, release, display, fail = repor
   // Some Chromium workers keep running the short uncapped tasks while both
   // animation callbacks and incoming window events wait. Bound that backlog.
   const repaintOverdue = () => repaint !== undefined && performance.now() - requestedAt > 32;
-  return { repaintOverdue, horizon_gpu: {
+  return { repaintOverdue, get failure() { return failure; }, horizon_gpu: {
     info: (ptr, size) => output(ptr, size, info),
     pending: () => events.length !== 0,
     event: (ptr, size) => output(ptr, size, events.shift()),
@@ -353,7 +359,7 @@ export async function createGpu({ canvas, memory, release, display, fail = repor
       if (!count) markUpload(index);
       return index;
     },
-    present,
+    present: vsync => present(vsync).catch(fail),
     bind_group(pass, index, group, ptr, count) {
       const binding = group ? get(group) : null;
       if (count) get(pass).setBindGroup(index, binding, words(ptr, count), 0, count);

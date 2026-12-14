@@ -184,7 +184,7 @@ export function attachWindow(canvas, worker, renderScale = 1) {
   };
 }
 
-export function windowImports({ memory, canvas, repaintOverdue, pageReady, signal }) {
+export function windowImports({ memory, canvas, renderer, pageReady }) {
   function outsideRenderer() {
     throw new Error('Window wait called outside the rendering worker');
   }
@@ -236,7 +236,7 @@ export function windowImports({ memory, canvas, repaintOverdue, pageReady, signa
       await new Promise(resolve => {
         // Yield to an overdue repaint before producing more frames for it.
         // This leaves the user's VSync and frame cap settings alone.
-        if (!state.vsync && !repaintOverdue?.()) {
+        if (!state.vsync && !renderer.repaintOverdue()) {
           // Rust caps FPS and present bounds the GPU queue. Yield one task
           // for input and device events without waiting for another repaint.
           yieldChannel ??= new MessageChannel();
@@ -250,7 +250,7 @@ export function windowImports({ memory, canvas, repaintOverdue, pageReady, signa
         const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, state.vsync ? 200 : 8);
         const frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
       });
-      if (signal?.aborted) return -1;
+      if (renderer.failure) return -1;
       if (!events.length) return 0;
       let count = events.length, bytes;
       for (;;) {

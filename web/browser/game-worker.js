@@ -28,18 +28,12 @@ async function run({ module, memory, ids, connection, pack, index, canvas, power
       postMessage({ pixels, width, stride }, [pixels.buffer]);
     });
   }
-  // The browser owns one device for the lifetime of this game. Let winit
-  // finish the world's closing save before reporting a failed renderer.
-  const shutdown = canvas && new AbortController();
-  const fail = error => shutdown.abort(error);
   const gpu = await createGpu({
-    memory, canvas, powerPreference, fail, release: id => postMessage({ gpuRelease: id }),
+    memory, canvas, powerPreference, release: id => postMessage({ gpuRelease: id }),
     display: canvas?.copy ? display : undefined,
   });
   const pageReady = canvas && prepared.promise;
-  const window = windowImports({
-    memory, canvas, repaintOverdue: gpu.repaintOverdue, pageReady, signal: shutdown?.signal,
-  });
+  const window = windowImports({ memory, canvas, renderer: gpu, pageReady });
   if (canvas) {
     addEventListener('message', ({ data }) => {
       if (data.gpuRelease !== undefined) gpu.horizon_gpu.release(data.gpuRelease);
@@ -50,7 +44,7 @@ async function run({ module, memory, ids, connection, pack, index, canvas, power
     gpu.horizon_gpu.present = new WebAssembly.Suspending(async () => {
       // FIFO on native limits the queue depth. requestAnimationFrame alone
       // doesn't, especially when the GPU is slower than the monitor.
-      const current = present(window.vsync).catch(fail);
+      const current = present(window.vsync);
       await (previous ?? current);
       if (!previous) {
         // The window can finish building the renderer behind the loading
@@ -66,7 +60,8 @@ async function run({ module, memory, ids, connection, pack, index, canvas, power
   });
   if (canvas) {
     await WebAssembly.promising(instance.exports._start)();
-    shutdown.signal.throwIfAborted();
+    // Let winit finish the world's closing save before reporting the failure.
+    if (gpu.failure) throw gpu.failure;
   } else {
     // Helper threads have only synchronous imports, including GPU releases.
     instance.exports.wasi_thread_start(tid, arg);

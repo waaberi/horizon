@@ -33,7 +33,7 @@ const files = new Map([
         const stdout = line => postMessage({line, paint});
         const wasi = createWasi({memory, stdout, stderr:stdout});
         const imports = {env:{memory}, horizon_window:windowImports({
-          memory, canvas, repaintOverdue: () => delayed,
+          memory, canvas, renderer: { repaintOverdue: () => delayed },
         }), ...wasi};
         const {instance} = await WebAssembly.instantiateStreaming(fetch('./window.wasm'), imports);
         await WebAssembly.promising(instance.exports._start)();

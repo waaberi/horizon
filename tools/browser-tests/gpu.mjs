@@ -40,6 +40,7 @@ const files = new Map([
           env: { memory }, ...wasi, ...gpu,
         });
         await WebAssembly.promising(instance.exports._start)();
+        if (gpu.failure) throw gpu.failure;
       } catch (e) {
         if (!(e instanceof WasiExit && e.code === 0)) return postMessage({ error: e.stack });
       }
