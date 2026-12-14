@@ -101,7 +101,10 @@ impl InstanceInterface for Host {
         Box::pin(std::future::ready(Ok(DispatchAdapter::custom(Host))))
     }
     fn poll_all_devices(&self, wait: bool) -> bool {
-        bridge::poll(wait);
+        if wait {
+            bridge::wait(None);
+        }
+        bridge::poll();
         wait
     }
     fn wgsl_language_features(&self) -> g::WgslLanguageFeatures {
@@ -180,7 +183,7 @@ impl SurfaceInterface for Host {
         g::SurfaceStatus,
         DispatchSurfaceOutputDetail,
     ) {
-        bridge::poll(false);
+        bridge::poll();
         let output = call(0, json!(["getCurrentTexture"]));
         (
             Some(DispatchTexture::custom(output)),
@@ -234,7 +237,7 @@ impl QueueInterface for Host {
         let buffers: Vec<_> = buffers.collect();
         let ids: Vec<_> = buffers.iter().map(|buffer| id!(buffer)).collect();
         let submission = bridge::send(&ids);
-        bridge::poll(false);
+        bridge::poll();
         submission
     }
     fn get_timestamp_period(&self) -> f32 {

@@ -143,7 +143,19 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
   });
 
   let next = 1;
-  let submission = 0;
+  let submission = 0, finished = 0;
+  // Empty submissions mark texture upload bands. Remember their completion
+  // points so a wait for band N can overlap the transfer of band N+1.
+  // Ordinary draws use the presentation fence and pay no extra round trip.
+  const uploads = new Map();
+  function markUpload(index) {
+    const done = device.queue.onSubmittedWorkDone();
+    uploads.set(index, done);
+    done.then(() => {
+      finished = Math.max(finished, index);
+      uploads.delete(index);
+    }, () => uploads.delete(index));
+  }
   const objects = new Map([[0, device]]);
   function keep(value) {
     if (value === undefined) return 0;
@@ -270,7 +282,11 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
       while (encoder.encode(JSON.stringify(list)).length > size) list.length >>= 1;
       return output(ptr, size, JSON.stringify(list));
     }),
-    wait_for_queue: new WebAssembly.Suspending(() => Promise.all([...pending, device.queue.onSubmittedWorkDone()])),
+    wait_for_queue: new WebAssembly.Suspending(submission => {
+      const index = submission >>> 0;
+      const work = index && index <= finished ? null : uploads.get(index) ?? device.queue.onSubmittedWorkDone();
+      return Promise.all([...pending, work]);
+    }),
     work_done: () => track(device.queue.onSubmittedWorkDone()),
     completed: () => ready.shift() || 0,
     invoke(target, ptr, size) {
@@ -294,7 +310,9 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
     write_range: (range, ptr, size) => get(range).set(bytes(ptr, size)),
     submit(ptr, count) {
       device.queue.submit(Array.from(words(ptr, count), get));
-      return ++submission;
+      const index = ++submission;
+      if (!count) markUpload(index);
+      return index;
     },
     present,
     bind_group(pass, index, group, ptr, count) {

@@ -278,13 +278,22 @@ impl DeviceInterface for Device {
     unsafe fn start_graphics_debugger_capture(&self) {}
     unsafe fn stop_graphics_debugger_capture(&self) {}
     fn poll(&self, mode: g::wgt::PollType<u64>) -> Result<g::PollStatus, g::PollError> {
-        bridge::poll(mode.is_wait());
+        let status = match mode {
+            g::wgt::PollType::Poll => g::PollStatus::Poll,
+            g::wgt::PollType::Wait {
+                submission_index, ..
+            } => {
+                bridge::wait(submission_index);
+                if submission_index.is_some() {
+                    g::PollStatus::WaitSucceeded
+                } else {
+                    g::PollStatus::QueueEmpty
+                }
+            }
+        };
+        bridge::poll();
         self.events();
-        Ok(if mode.is_wait() {
-            g::PollStatus::QueueEmpty
-        } else {
-            g::PollStatus::Poll
-        })
+        Ok(status)
     }
     fn get_internal_counters(&self) -> g::InternalCounters {
         g::InternalCounters::default()

@@ -411,8 +411,10 @@ fn create_banded(
             while y < size.height {
                 let rows = rows_per_band.min(size.height - y);
                 let bytes = row * rows as usize;
-                let texels = if count == 1 {
-                    let Some(texels) = data.get(offset..offset + bytes) else {
+                // Single-mip layers (including the title panorama) already
+                // form one contiguous band. Only gather interleaved mips.
+                let texels = if count == 1 || bytes == stride {
+                    let Some(texels) = data.get(offset..offset + bytes * count) else {
                         return texture;
                     };
                     texels
@@ -716,7 +718,7 @@ mod tests {
             return;
         };
         // Three rows at a time, then two layers and a final partial batch.
-        for (edge, mips, batch) in [(64, 1, false), (16, 5, false), (16, 5, true)] {
+        for (edge, mips, batch) in [(64, 1, false), (16, 5, false), (16, 1, true), (16, 5, true)] {
             let desc = wgpu::TextureDescriptor {
                 label: None,
                 size: wgpu::Extent3d {

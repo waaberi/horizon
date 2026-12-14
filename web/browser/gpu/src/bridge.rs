@@ -14,7 +14,7 @@ unsafe extern "C" {
     fn event(output: *mut u8, capacity: usize) -> usize;
     fn read_error(scope: u32, output: *mut u8, capacity: usize) -> usize;
     fn compilation_info(shader: u32, output: *mut u8, capacity: usize) -> usize;
-    fn wait_for_queue();
+    fn wait_for_queue(submission: u32);
     fn write_buffer(buffer: u32, offset: f64, data: *const u8, len: usize);
     fn write_texture(msg: *const u8, size: usize, data: *const u8, len: usize);
     fn map_buffer(buffer: u32, mode: u32, offset: f64, size: usize) -> u32;
@@ -130,11 +130,12 @@ fn register(id: u32, callback: BufferMapCallback) {
     CALLBACKS.with_borrow_mut(|callbacks| callbacks.insert(id, callback));
 }
 
-pub(super) fn poll(wait: bool) {
-    if wait {
-        // SAFETY: no memory is shared with the host by this call.
-        unsafe { wait_for_queue() };
-    }
+pub(super) fn wait(submission: Option<u64>) {
+    // SAFETY: submit returns a u32 index. Zero waits for the whole queue.
+    unsafe { wait_for_queue(submission.unwrap_or_default() as u32) };
+}
+
+pub(super) fn poll() {
     loop {
         // SAFETY: zero ends the list, negative IDs indicate failed maps.
         let id = unsafe { completed() };
