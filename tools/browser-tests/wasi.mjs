@@ -94,13 +94,14 @@ try {
       if (url !== 'https://packs.test/game.zip') return route.abort();
       return route.fulfill({ contentType: 'application/zip', body: 'PK\x03\x04test' });
     });
-    // An empty stream chunk must not end the Rust guest's pack download.
+    // TransformStream produces an ordinary stream, as a service worker can.
+    // An empty chunk must not end either the asset or server pack download.
     const worker = files.get('/wasi/worker.js');
     files.set('/wasi/worker.js', [worker[0], `
       const request = self.fetch.bind(self);
       self.fetch = async (...args) => {
         const reply = await request(...args);
-        if (args[0] !== '/pack' || !reply.ok) return reply;
+        if (!['/pack', '../resources.bin'].includes(args[0]) || !reply.ok) return reply;
         const body = reply.body.pipeThrough(new TransformStream({
           transform(chunk, controller) {
             controller.enqueue(new Uint8Array());

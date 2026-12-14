@@ -58,16 +58,23 @@ export async function asset(url) {
 async function readPack(length, size, progress) {
   const bytes = new Uint8Array(new SharedArrayBuffer(length));
   if (!length) return bytes;
-  // Reads transfer the buffer. Reuse the returned storage instead of allocating
-  // another pack's worth of temporary buffers during startup.
-  const reader = (await asset('../resources.bin')).body.getReader({ mode: 'byob' });
-  let buffer = new ArrayBuffer(1024 * 1024);
+  const body = (await asset('../resources.bin')).body;
+  let reader, buffer;
+  try {
+    // Byte streams transfer the buffer. Reuse the returned storage instead
+    // of allocating another pack's worth of temporary buffers at startup.
+    reader = body.getReader({ mode: 'byob' });
+    buffer = new ArrayBuffer(1024 * 1024);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    reader = body.getReader();
+  }
   let offset = 0;
   while (true) {
-    const { value, done } = await reader.read(new Uint8Array(buffer));
+    const { value, done } = buffer ? await reader.read(new Uint8Array(buffer)) : await reader.read();
     if (done) break;
     bytes.set(value, offset);
-    buffer = value.buffer;
+    if (buffer) buffer = value.buffer;
     const next = offset + value.byteLength;
     if (next === length || Math.floor(next / 1048576) !== Math.floor(offset / 1048576)) {
       progress({ loaded: next, size });
