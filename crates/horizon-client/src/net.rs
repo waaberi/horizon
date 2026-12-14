@@ -18,7 +18,7 @@ use horizon_protocol::{
     PROTOCOL_VERSION,
     connection::{ConnReader, Connection, Counters},
     crypto::{generate_secret, offline_uuid, server_hash},
-    packets::{Empty, configuration as cfg, handshake, login, play},
+    packets::{Empty, configuration as cfg, handshake, login, play, status::legacy_ping_request},
     registry::Dynamic,
     rsa::RsaPublicKey,
     servers::parse_address,
@@ -2726,27 +2726,6 @@ fn parse_legacy_status(text: &str) -> Option<LegacyStatus> {
         players: legacy_int(parts[4], -1),
         max_players: legacy_int(parts[5], -1),
     })
-}
-
-/// `LegacyProtocolUtils.writeLegacyString`: the UTF-16 length, then UTF-16BE.
-fn write_legacy_string(out: &mut Vec<u8>, s: &str) {
-    let units: Vec<u16> = s.encode_utf16().collect();
-    out.extend_from_slice(&(units.len() as u16).to_be_bytes());
-    for unit in units {
-        out.extend_from_slice(&unit.to_be_bytes());
-    }
-}
-
-/// `LegacyServerPinger.channelActive`: the 1.6 `0xFE 0x01 0xFA MC|PingHost` request.
-fn legacy_ping_request(host: &str, port: u16) -> Vec<u8> {
-    let mut out = vec![254, 1, 250];
-    write_legacy_string(&mut out, "MC|PingHost");
-    let mut payload = vec![127];
-    write_legacy_string(&mut payload, host);
-    payload.extend_from_slice(&i32::from(port).to_be_bytes());
-    out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
-    out.extend_from_slice(&payload);
-    out
 }
 
 /// `ServerStatusPinger.pingLegacyServer`: ask a server that does not answer

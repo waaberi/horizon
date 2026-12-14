@@ -17,7 +17,7 @@ use horizon_protocol::{
     crypto::{self, Cfb8},
     frame,
     ids::login::clientbound,
-    packets::{handshake, login},
+    packets::{handshake, login, status},
     rsa::RsaPublicKey,
 };
 use serde::Deserialize;
@@ -163,11 +163,15 @@ pub async fn socket(
         }))
 }
 
-async fn packet(ws: &mut WebSocket, limit: usize) -> Result<Bytes> {
+async fn message(ws: &mut WebSocket) -> Result<Bytes> {
     // ConnWriter sends the entire frame in one write before entering play.
     let Some(Ok(Message::Binary(bytes))) = ws.recv().await else {
         return Err("missing packet".into());
     };
+    Ok(bytes)
+}
+
+fn packet(bytes: Bytes, limit: usize) -> Result<Bytes> {
     let (offset, length) = frame::header(&bytes)?.ok_or("incomplete header")?;
     if bytes.len() != offset + length || length > limit {
         return Err("invalid login frame".into());
@@ -196,6 +200,12 @@ async fn server_packet(tcp: &mut TcpStream) -> Result<(Bytes, usize)> {
     Err("invalid frame".into())
 }
 
+enum Relay {
+    LegacyPing,
+    Plain,
+    Encrypted([u8; 16]),
+}
+
 async fn negotiate(
     ws: &mut WebSocket,
     tcp: &mut TcpStream,
@@ -204,8 +214,18 @@ async fn negotiate(
     account: &Account,
     http: &super::auth::Services,
     slot: &mut Slot,
-) -> Result<Option<Cfb8>> {
-    let body = packet(ws, 1024).await?;
+) -> Result<Relay> {
+    let opening = message(ws).await?;
+    if opening.starts_with(&status::LEGACY_PING_PREFIX) {
+        // This is one complete, unframed request. The first two bytes also
+        // happen to encode a valid modern frame length.
+        if opening != status::legacy_ping_request(&address.0, address.1) {
+            return Err("invalid legacy ping".into());
+        }
+        tcp.write_all(&opening).await?;
+        return Ok(Relay::LegacyPing);
+    }
+    let body = packet(opening, 1024)?;
     let (id, payload) = decode(&body)?;
     let mut hello = handshake::decode_intention(id, payload, 255)?;
     if (hello.host.as_str(), hello.port) != (address.0.as_str(), address.1) {
@@ -214,12 +234,12 @@ async fn negotiate(
     match hello.intent {
         handshake::STATUS => {
             tcp.write_all(&frame::prefixed(&body)).await?;
-            return Ok(None);
+            return Ok(Relay::Plain);
         }
         handshake::LOGIN | handshake::TRANSFER => {}
         _ => return Err("invalid intention".into()),
     }
-    let login = packet(ws, 1024).await?;
+    let login = packet(message(ws).await?, 1024)?;
     let (id, payload) = decode(&login)?;
     let login::Serverbound::Hello(player) = login::Serverbound::decode(id, payload)? else {
         return Err("expected login".into());
@@ -244,7 +264,7 @@ async fn negotiate(
 
     let Some(challenge) = encryption_request(ws, tcp, legacy).await? else {
         slot.enter_game();
-        return Ok(None);
+        return Ok(Relay::Plain);
     };
     // Derive the session hash here, from this TCP peer's challenge. The
     // browser can never supply a hash for a different connection.
@@ -267,7 +287,7 @@ async fn negotiate(
     });
     tcp.write_all(&frame::prefixed(&key.encode())).await?;
     slot.enter_game();
-    Ok(Some(Cfb8::new(&secret, &secret)))
+    Ok(Relay::Encrypted(secret))
 }
 
 /// Login plugins may ask a question before the encryption request. Pass
@@ -304,7 +324,7 @@ async fn encryption_request(
         if !matches!(id, clientbound::CUSTOM_QUERY | clientbound::COOKIE_REQUEST) {
             return Ok(None);
         }
-        let answer = packet(ws, frame::MAX_FRAME).await?;
+        let answer = packet(message(ws).await?, frame::MAX_FRAME)?;
         let (answer_id, payload) = decode(&answer)?;
         if !matches!(
             (id, login::Serverbound::decode(answer_id, payload)?),
@@ -372,16 +392,21 @@ async fn run(
     http: &super::auth::Services,
     slot: &mut Slot,
 ) -> Result<()> {
-    let mut encrypt = timeout(
+    let relay = timeout(
         Duration::from_secs(25),
         negotiate(ws, &mut tcp, address, resolved, account, http, slot),
     )
     .await??;
+    let (mut encrypt, legacy_ping) = match relay {
+        Relay::Encrypted(secret) => (Some(Cfb8::new(&secret, &secret)), false),
+        Relay::Plain => (None, false),
+        Relay::LegacyPing => (None, true),
+    };
     let mut decrypt = encrypt.clone();
     loop {
         tokio::select! {
             message = ws.recv() => match message {
-                Some(Ok(Message::Binary(data))) => {
+                Some(Ok(Message::Binary(data))) if !legacy_ping => {
                     timeout(WRITE_TIMEOUT, send(&mut tcp, &mut encrypt, data)).await??;
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}

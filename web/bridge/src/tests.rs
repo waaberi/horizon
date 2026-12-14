@@ -7,7 +7,7 @@ use horizon_protocol::minecraft_auth::game::AuthSession;
 use horizon_protocol::{
     crypto::{self, Cfb8},
     frame,
-    packets::{handshake, login},
+    packets::{handshake, login, status},
     rsa::RsaPrivateKey,
 };
 use reqwest::Client;
@@ -442,6 +442,44 @@ fn opening(port: u16, name: &str, protocol: i32) -> [Message; 2] {
         uuid: 0,
     });
     [intent.encode(), login.encode()].map(|p| Message::Binary(frame::prefixed(&p).into()))
+}
+
+#[tokio::test]
+async fn a_legacy_ping_is_one_request_for_the_selected_destination() {
+    let server = listen().await;
+    let site = Site::invited(server.local_addr().unwrap().port()).await;
+    let session = site.sign_in().await;
+    let request = status::legacy_ping_request("127.0.0.1", site.port);
+    let (mut ws, _) = connect_async(site.request(&session, site.port))
+        .await
+        .unwrap();
+    let (mut tcp, _) = server.accept().await.unwrap();
+    ws.send(Message::Binary(request.clone().into()))
+        .await
+        .unwrap();
+    let mut received = vec![0; request.len()];
+    tcp.read_exact(&mut received).await.unwrap();
+    assert_eq!(received, request);
+    let reply = b"\xff\x00\x01\x00A";
+    tcp.write_all(reply).await.unwrap();
+    received.clear();
+    while received.len() < reply.len() {
+        let Message::Binary(bytes) = ws.next().await.unwrap().unwrap() else {
+            panic!("missing legacy reply");
+        };
+        received.extend_from_slice(&bytes);
+    }
+    assert_eq!(received, reply);
+    ws.send(Message::Binary(request.into())).await.unwrap();
+    assert_eq!(tcp.read(&mut [0; 1]).await.unwrap(), 0);
+
+    let (mut ws, _) = connect_async(site.request(&session, site.port))
+        .await
+        .unwrap();
+    let (mut tcp, _) = server.accept().await.unwrap();
+    let other = status::legacy_ping_request("other.example", site.port);
+    ws.send(Message::Binary(other.into())).await.unwrap();
+    assert_eq!(tcp.read(&mut [0; 1]).await.unwrap(), 0);
 }
 
 #[tokio::test]
