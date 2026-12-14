@@ -3,7 +3,7 @@
 import { mount, PAGE } from './files.js';
 import { readAssets } from './resources.js';
 
-let invoke, persisted, freeSpace, sockets, db, releaseLock, timer, pending;
+let invoke, persisted, media, sockets, db, releaseLock, timer, pending;
 // A region commits sectors first, then its header. Keep short files inline
 // and store the tail in pages, so neither sync copies an entire large region.
 let dirty = new Map();
@@ -78,7 +78,7 @@ async function flush() {
   if (!dirty.size) return 0;
   pending = commit().catch(async error => {
     // Retry once with the newest writes after making room for the save.
-    if (error.name !== 'QuotaExceededError' || !await freeSpace()) throw error;
+    if (error.name !== 'QuotaExceededError' || !await media.freeSpace()) throw error;
     return commit();
   }).finally(() => { pending = undefined; });
   return pending;
@@ -170,7 +170,7 @@ self.onmessage = async ({ data }) => {
       const stored = await open(data.database);
       const resources = await readAssets(progress => postMessage({ progress }), data.multiplayer);
       const { assets, pack } = resources;
-      freeSpace = resources.freeSpace;
+      media = resources.media;
       const mounted = mount({
         memory: data.memory, assets, stored, readFile, changed, flush,
         download: file => postMessage({ file }),
@@ -180,6 +180,8 @@ self.onmessage = async ({ data }) => {
       persisted = mounted.persisted;
       const index = new TextEncoder().encode(JSON.stringify(mounted.index));
       return postMessage({ id, bundle: { pack, index } }, [index.buffer]);
+    } else if (op === 'preload') {
+      await media.preload();
     } else {
       await flush();
       if (op === 'close') {

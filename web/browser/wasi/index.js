@@ -53,6 +53,7 @@ export async function startFileSystem({
   }
   return {
     ...bundle,
+    preload: () => request('preload'),
     connect() {
       if (failure) throw failure;
       const { port1, port2 } = new MessageChannel();

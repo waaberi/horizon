@@ -52,6 +52,14 @@ async function clickUntil(x, y, ready) {
   }
 }
 
+// A compositor can lose the canvas even while the game advances and plays audio.
+function hasPicture(minColors = 32) {
+  const ctx = new OffscreenCanvas(32, 18).getContext('2d');
+  ctx.drawImage(document.querySelector('#game'), 0, 0, 32, 18);
+  const pixels = ctx.getImageData(0, 0, 32, 18).data;
+  return new Set(new Uint32Array(pixels.buffer)).size > minColors;
+}
+
 async function enterWorld(reload) {
   await serve();
   await page.context().setOffline(false);
@@ -66,14 +74,7 @@ async function enterWorld(reload) {
   console.log('Static host stopped. Waiting for the offline world.');
   await clickUntil(640, 360, () => document.pointerLockElement || !document.querySelector('#reload').hidden);
   assert.ok(await page.evaluate(() => !!document.pointerLockElement), await page.locator('#status').textContent());
-  // A compositor can lose the canvas even while the worker is still rendering
-  // valid frames, advancing the simulation and producing audio.
-  await page.waitForFunction(() => {
-    const ctx = new OffscreenCanvas(32, 18).getContext('2d');
-    ctx.drawImage(document.querySelector('#game'), 0, 0, 32, 18);
-    const pixels = ctx.getImageData(0, 0, 32, 18).data;
-    return new Set(new Uint32Array(pixels.buffer)).size > 32;
-  }, undefined, { timeout: 15000, polling: 200 });
+  await page.waitForFunction(hasPicture, undefined, { timeout: 15000, polling: 200 });
 }
 
 // F3+C copies a teleport command with the player's actual coordinates.
@@ -144,7 +145,22 @@ try {
   page.on('pageerror', error => problems.push(error.message));
   page.on('console', m => { if (m.type() === 'error') problems.push(m.text()); });
 
+  // Hold one translation back on the cold launch. The renderer can draw,
+  // but the page must not promise offline play or open a save yet.
+  let drewWhileLoading = false;
+  await context.route('**/media/*.json', async route => {
+    try {
+      await page.waitForFunction(hasPicture, 1, { timeout: 20000, polling: 200 });
+      drewWhileLoading = await page.locator('#loading').isVisible();
+      assert.ok(await page.evaluate(canLeave), 'World opened before offline downloads finished');
+    } catch (error) {
+      problems.push(error.message);
+    } finally {
+      await route.continue();
+    }
+  }, { times: 1 });
   await enterWorld(false);
+  assert.ok(drewWhileLoading, 'Expected the renderer to start before offline downloads finished');
   assert.equal(await page.evaluate(canLeave), false, 'Closing an active world should warn about unsaved changes');
   await page.keyboard.press('F11');
   await page.waitForFunction(() => document.fullscreenElement === document.querySelector('#game'));

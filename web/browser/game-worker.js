@@ -5,6 +5,8 @@ import { windowImports } from './window/host.js';
 import { audioImports } from './audio/index.js';
 import { createGpu } from './gpu/index.js';
 
+const prepared = Promise.withResolvers();
+
 async function run({ module, memory, ids, port, pack, index, canvas, powerPreference, args, env, shared, tid, arg }) {
   Error.stackTraceLimit = 48;
   const wasi = createWasi({
@@ -44,7 +46,11 @@ async function run({ module, memory, ids, port, pack, index, canvas, powerPrefer
       const current = present(window.vsync);
       current.catch(error => postMessage({ error: String(error) }));
       await (previous ?? current);
-      if (!previous) postMessage({ frame: true });
+      if (!previous) {
+        // Don't enter a world behind the loading page while media is pending.
+        await prepared.promise;
+        postMessage({ frame: true });
+      }
       previous = current;
     });
   }
@@ -60,6 +66,7 @@ async function run({ module, memory, ids, port, pack, index, canvas, powerPrefer
 }
 
 addEventListener('message', async ({ data }) => {
+  if (data.prepared) return prepared.resolve();
   if (!data.module) return;
   try {
     await run(data);

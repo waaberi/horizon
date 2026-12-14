@@ -193,20 +193,25 @@ export async function readAssets(progress, multiplayer = false) {
       offset += length;
     }
   }
-  // Singleplayer must keep working even after the static host goes away.
+  // The immutable pack can mount immediately. Prepare offline media while
+  // Rust builds the title screen. A read during preload shares the download.
   if (loaded > packed) progress({ loaded, size });
-  await processGroups(pending, async group => {
-    const length = await group.preload();
-    loaded += length;
-    progress({ loaded, size });
-  });
+  let ready;
+  function preload() {
+    return ready ??= processGroups(pending, async group => {
+      const length = await group.preload();
+      loaded += length;
+      progress({ loaded, size });
+    });
+  }
   async function freeSpace() {
     // Keep offline media usable even if a save needs its disk space.
     if (!multiplayer) {
+      await preload();
       storage.recent = null;
       await processGroups(offline, group => group.read().catch(() => {}));
     }
     return discardAssetCaches();
   }
-  return { assets, pack: bytes.buffer, freeSpace };
+  return { assets, pack: bytes.buffer, media: { preload, freeSpace } };
 }

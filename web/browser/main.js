@@ -175,12 +175,15 @@ async function start() {
     module = compiled;
     fs = files;
     url = URL.createObjectURL(script);
-    status.textContent = 'Starting the game…';
+    if (!progress.hasAttribute('value')) status.textContent = 'Starting the game…';
     const { width, height } = canvasSize(canvas, renderScale);
     canvas.width = width;
     canvas.height = height;
     root = spawn({ canvas: copy ? { width, height, copy } : canvas.transferControlToOffscreen() });
     detach = attachWindow(canvas, root, renderScale);
+    // Singleplayer still works without the host from the first visible frame.
+    await fs.preload();
+    if (!stopped) root.postMessage({ prepared: true });
   } catch (error) {
     await stop(error);
   }

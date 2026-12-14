@@ -94,6 +94,7 @@ try {
       const fs = await startFileSystem(options);
       const workers = [];
       try {
+        await fs.preload();
         const entries = JSON.parse(new TextDecoder().decode(fs.index));
         const [, offset, size] = entries.find(([path]) => path === 'test');
         const [, deferred] = entries.find(([path]) => path === 'unused.ogg');
