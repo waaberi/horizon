@@ -1,9 +1,11 @@
 import { startFileSystem } from './wasi/index.js';
-import { request } from './wasi/resources.js';
+import { asset, request } from './wasi/resources.js';
 import { attachWindow, canvasSize } from './window/host.js';
 import { createAudio } from './audio/index.js';
 import { requestAdapter } from './gpu/index.js';
 
+const params = new URLSearchParams(location.search);
+const multiplayer = params.has('online');
 const canvas = document.querySelector('#game');
 const loading = document.querySelector('#loading');
 const status = document.querySelector('#status');
@@ -31,10 +33,26 @@ function showProgress({ loaded, size }) {
   }
 }
 
-function launchArgs({ width, height }) {
-  const args = ['horizon-client', '--developer-single-player', '--resources', '/resources', '--game-dir', '/game',
+async function launchArgs({ width, height }) {
+  const args = ['horizon-client', '--resources', '/resources', '--game-dir', '/game',
     '--width', String(width), '--height', String(height)];
-  const params = new URLSearchParams(location.search);
+  if (multiplayer) {
+    const session = await request('./session').catch(() => null);
+    if (!session) {
+      location.replace('/');
+      return null;
+    }
+    const { name, error } = await session.json();
+    if (!name) {
+      location.replace('/?error=' + encodeURIComponent(error || 'expired'));
+      return null;
+    }
+    // The title screen owns server selection, just as on desktop. Only the
+    // public player name crosses into WASM. The bridge holds the session.
+    args.push('--name', name);
+    return args;
+  }
+  args.push('--developer-single-player');
   const world = params.get('world');
   if (world) {
     if (!/^[\p{L}\p{N} _-]{1,64}$/u.test(world)) throw new Error('Invalid world name');
@@ -48,14 +66,15 @@ function launchArgs({ width, height }) {
 async function start() {
   if (!crossOriginIsolated) throw new Error('This page requires cross-origin isolation. Use tools/browser.py to serve it.');
   if (!WebAssembly.Suspending || !WebAssembly.promising) throw new Error('This browser needs WebAssembly JSPI. Try a current Chromium build.');
-  const mode = new URLSearchParams(location.search).get('display');
+  const args = await launchArgs(canvasSize(canvas));
+  if (!args) return;
+  const mode = params.get('display');
   const copy = mode === 'copy' || (mode !== 'direct' && navigator.platform.startsWith('Linux'));
   if (!await requestAdapter(copy)) {
     throw new Error('WebGPU is unavailable. Check hardware acceleration and Vulkan in chrome://gpu, then restart the browser.');
   }
   const memory = new WebAssembly.Memory({ initial: 4096, maximum: 65536, shared: true });
   const ids = new Int32Array(new SharedArrayBuffer(4));
-  const args = launchArgs(canvasSize(canvas));
   // Horizon sizes several pools from this count. Up to three terrain jobs
   // leave headroom for the renderer, simulation, mixer and browser compositor.
   const cores = Math.min(4, Math.max(2, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
@@ -69,7 +88,10 @@ async function start() {
   let fs, url;
   const audio = await createAudio();
   let module;
-  const opening = startFileSystem({ memory, onError: stop, onDownload: download, onProgress: showProgress });
+  const opening = startFileSystem({
+    memory, multiplayer, onError: stop,
+    onDownload: download, onProgress: showProgress,
+  });
   async function stop(error) {
     if (stopped) return;
     stopped = true;
@@ -119,7 +141,7 @@ async function start() {
   }
   try {
     const [compiled, files, script] = await Promise.all([
-      WebAssembly.compileStreaming(request('./horizon.wasm')), opening,
+      WebAssembly.compileStreaming(asset('./horizon.wasm')), opening,
       request('./game-worker.js').then(r => r.blob()),
     ]);
     module = compiled;
@@ -137,6 +159,10 @@ async function start() {
 }
 
 function finish(error) {
+  if (!error && (multiplayer || params.has('offline'))) {
+    location.replace('/');
+    return;
+  }
   if (error) console.error(error);
   loading.hidden = false;
   progress.hidden = true;

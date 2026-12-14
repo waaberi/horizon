@@ -10,6 +10,7 @@ license = "LGPL-3.0-or-later"
 resolver = "3"
 
 [dependencies]
+horizon-protocol = { path = "../../../crates/horizon-protocol" }
 horizon-client = { path = "../../../crates/horizon-client", default-features = false, features = ["system-allocator"] }
 horizon-engine-slots = { path = "../../../crates/horizon-engine-slots" }
 mod-vocab = { package = "horizon-mod-vocab", path = "../../../crates/horizon-mod-vocab" }

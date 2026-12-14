@@ -16,7 +16,7 @@ for (const key of ['HORIZON_HOME', 'HORIZON_LAUNCHER_HOME', 'XDG_CONFIG_HOME', '
 const display = process.argv.includes('--direct') ? '&display=direct' :
   process.argv.includes('--copy') ? '&display=copy' : '';
 const problems = [];
-let host, origin, browser, page;
+let host, origin, context, page;
 
 async function serve() {
   host = spawn('python3', ['tools/browser.py', 'serve', '--port', origin?.port ?? '0'], {
@@ -103,12 +103,18 @@ function canLeave() {
 }
 
 try {
-  browser = await chromium.launch({
+  // A real disk-backed profile can persist the large resource pack.
+  // The temporary directory keeps it separate from the player's browser.
+  context = await chromium.launchPersistentContext(join(scratch, 'profile'), {
+    viewport: { width: 1280, height: 720 },
     executablePath: process.env.CHROME_BINARY,
     env, headless: true, args: ['--enable-gpu', '--enable-features=Vulkan', '--mute-audio'],
   });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
   context.setDefaultTimeout(120000);
+  const transfers = new Map([['/horizon.wasm', []], ['/resources.bin', []]]);
+  context.on('response', response => {
+    transfers.get(new URL(response.url()).pathname)?.push(response.status());
+  });
   await context.addInitScript(() => {
     // Observe browser output without touching the user's clipboard or speakers.
     navigator.clipboard.writeText = async text => { window.copied = text; };
@@ -171,6 +177,9 @@ try {
   assert.deepEqual(problems, []);
 
   await enterWorld(true);
+  for (const [asset, statuses] of transfers) {
+    assert.deepEqual(statuses, [200, 304], `Expected the second launch to revalidate ${asset}`);
+  }
   const restored = await location();
   console.log('Restored position', restored);
   assert.ok(horizontal(moved, restored) < 0.5, 'Reload did not restore the saved position');
@@ -182,7 +191,7 @@ try {
   console.error(problems.slice(0, 5));
   throw error;
 } finally {
-  await browser?.close();
+  await context?.close();
   await stopHost();
   if (process.env.KEEP) console.log('Scratch directory', scratch);
   else rmSync(scratch, { recursive: true, force: true });

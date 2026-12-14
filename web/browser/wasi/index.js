@@ -1,6 +1,6 @@
 // Each game thread receives a port to the same filesystem worker.
 export async function startFileSystem({
-  memory, database = 'horizon-local', onError = console.error, onDownload, onProgress,
+  memory, multiplayer = false, database = 'horizon-local', onError = console.error, onDownload, onProgress,
 }) {
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   const pending = new Map();
@@ -37,7 +37,7 @@ export async function startFileSystem({
     });
   }
   try {
-    await request('mount', { memory, database });
+    await request('mount', { memory, database, multiplayer });
   } catch (error) {
     worker.terminate();
     throw error;
@@ -94,7 +94,7 @@ export function createWasi({
     // notify must not complete the next call while its reply is still -1.
     while (Atomics.load(reply, 0) === -1) {
       if (Atomics.wait(reply, 0, -1, 60000) === 'timed-out') {
-        throw new Error(`Filesystem failed to answer ${op}`);
+        throw new Error(`Browser worker failed to answer ${op}`);
       }
     }
     return Atomics.load(reply, 0);
@@ -147,8 +147,8 @@ export function createWasi({
       }
       return 0;
     },
-    // Rust's thread::sleep issues one clock subscription. File descriptors
-    // for network sockets and stdin are never polled by the single-player game.
+    // Rust's thread::sleep issues one clock subscription. Network reads
+    // wait on their own host call and do not poll WASI file descriptors.
     poll_oneoff(input, output, count, written) {
       const view = new DataView(memory.buffer);
       const src = input >>> 0, out = output >>> 0;
@@ -201,6 +201,12 @@ export function createWasi({
   return {
     wasi_snapshot_preview1: wasi,
     wasi: { 'thread-spawn': spawn ?? (() => -1) },
+    horizon_net: {
+      connect: (...args) => call('net', 'connect', ...args),
+      receive: (...args) => call('net', 'receive', ...args),
+      send: (...args) => call('net', 'send', ...args),
+      close: id => call('net', 'close', id),
+    },
     horizon_files: { download: fd => call('download', fd) },
   };
 }

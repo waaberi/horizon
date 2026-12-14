@@ -18,9 +18,14 @@ fn main() {
     env::set_current_dir("/game").unwrap();
     assert_eq!(env::current_dir().unwrap(), Path::new("/game"));
     assert_eq!(fs::read("/resources/test").unwrap(), b"asset");
+    assert_eq!(fs::metadata("/resources/unused.ogg").unwrap().len(), 4);
+    assert_eq!(fs::read("/resources/music.ogg").unwrap(), b"song");
+    assert_eq!(fs::read("/resources/hit.ogg").unwrap(), b"hit");
     assert!(fs::write("/resources/test", b"overwritten").is_err());
     let mode = env::args().nth(1).unwrap();
     if mode == "create" {
+        assert!(fs::read("/resources/retry.ogg").is_err());
+        assert_eq!(fs::read("/resources/retry.ogg").unwrap(), b"full");
         let asset = fs::File::open("/resources/test").unwrap();
         assert_ne!(unsafe { download(asset.as_raw_fd()) }, 0);
         fs::create_dir("screenshots").unwrap();

@@ -2,8 +2,10 @@
 //! Port 25565 asks for `_minecraft._tcp.<host>`'s SRV record; no record or a
 //! failed query leaves the original address in use. Login uses the resolved
 //! host and port; status requests keep the original address.
-use crate::{Error, Result};
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use crate::Result;
+#[cfg(not(target_os = "wasi"))]
+use std::net::ToSocketAddrs;
+use std::net::{IpAddr, SocketAddr};
 
 mod dns;
 
@@ -11,15 +13,17 @@ mod dns;
 pub(crate) struct Resolved {
     pub host: String,
     pub port: u16,
+    #[cfg_attr(target_os = "wasi", allow(dead_code))]
     pub addresses: Vec<SocketAddr>,
 }
 
+#[cfg(not(target_os = "wasi"))]
 pub(crate) fn resolve(host: &str, port: u16) -> Result<Resolved> {
     resolve_with(host, port, srv_redirect, |host, port| {
         (host, port)
             .to_socket_addrs()
             .map(|addrs| addrs.collect())
-            .map_err(|e| Error::unknown_host(host, Some(&e)))
+            .map_err(|e| crate::Error::unknown_host(host, Some(&e)))
     })
 }
 
@@ -173,7 +177,7 @@ mod tests {
             |_| Some(("missing.example.org.".into(), 25570)),
             |host, _| {
                 assert_eq!(host, "missing.example.org.");
-                Err(Error::new("unknown redirected host"))
+                Err(crate::Error::new("unknown redirected host"))
             },
         );
         assert_eq!(result.unwrap_err().to_string(), "unknown redirected host");

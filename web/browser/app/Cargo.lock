@@ -877,6 +877,7 @@ dependencies = [
  "horizon-engine-slots",
  "horizon-mod-package",
  "horizon-mod-vocab",
+ "horizon-protocol",
  "horizon-webgpu",
 ]
 

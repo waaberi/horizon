@@ -1,9 +1,11 @@
-# Local single-player in a browser
+# Horizon in a browser
 
 Horizon runs its Rust client and integrated world simulation as WebAssembly in
-browser workers. WebGPU renders the game. The localhost process serves static
-files. Once the game appears, you can stop that process and keep playing.
-Start it again before opening a new tab or reloading.
+browser workers. WebGPU renders the game. One static site serves the
+launcher, client and resources for both modes. The optional multiplayer
+bridge handles account requests and game connections. A singleplayer
+world keeps running even if you stop both services after it loads.
+Restart the site before opening a new tab or reloading.
 
 ## Play an existing build
 
@@ -24,6 +26,217 @@ Open **Options → Video Settings → General** to change the render distance.
 New profiles start at up to 8 chunks for rendering and simulation. For a
 longer view, try 16 chunks for rendering while leaving simulation at 8.
 Horizon remembers these settings across launches.
+
+## Multiplayer
+
+### Play
+
+1. Open the web launcher. Choose **Sign in with Microsoft**. If it shows
+   a code, use **Copy** and **Open Microsoft sign-in**, then enter the code
+   on Microsoft's page. Check the account and application before confirming.
+2. Return to the launcher. When your player name appears, press **Play**.
+   On a new profile, complete the game's accessibility prompt.
+3. From the title screen choose **Multiplayer → Add Server**. Give the
+   server a name, enter its Java address (for example, `mc.hypixel.net`)
+   and choose **Done**. Select it and press **Join Server**. **Direct
+   Connection** also works without saving a visible entry.
+
+The game owns the server list, status pings and [version selection](native-client.md#older-servers).
+It saves `servers.dat` alongside the other game files in IndexedDB for this
+browser and origin. A successful ping alone does not establish that the
+server accepts the account or game version. **Quit Game** returns to the
+launcher. **Sign out** disconnects the game and forgets the saved sign-in.
+**Play offline** starts a singleplayer session without an account.
+
+### Enable multiplayer on the same site
+
+Build the [browser client](#build-from-source) once. If you already have
+a build from before the split, use `python3 tools/browser.py install` to
+add the launcher to it. Build the bridge separately.
+
+```sh
+cargo build --locked --release --manifest-path web/bridge/Cargo.toml
+```
+
+Start the bridge with one of the sign-in methods below. Run the same
+static host as for singleplayer, with the bridge's loopback port.
+
+```sh
+python3 tools/browser.py serve --bridge-port 3001
+```
+
+Open [localhost:3000](http://localhost:3000/). The front page now shows
+the launcher. **Play** and **Play offline** use the same game files.
+If the bridge stops, the launcher still offers **Play offline**. Without
+`--bridge-port`, the site opens the game directly and makes no sign-in
+request.
+
+The site listens on port 3000 and forwards only account requests and the
+game WebSocket to the bridge on `127.0.0.1:3001`. The bridge needs no site
+directory, JavaScript, WASM or game resources. It resolves Java server
+addresses, checks the profile and multiplayer privileges, and authorizes
+encrypted login. Packet compression, world rendering and input stay in
+the browser. Keep both services running for multiplayer.
+
+For a different site port, use `--port` on the static host and set
+`HORIZON_BROWSER_ORIGIN` on the bridge to the exact front-end URL
+(e.g. `http://localhost:4000`, without a trailing slash). For a different
+internal port, match `HORIZON_BROWSER_PORT` on the bridge to
+`--bridge-port` on the static host. Changing the internal port leaves
+the browser's saved worlds and account cookie at their original address.
+
+#### Personal game through Horizon Launcher
+
+On Linux, point the bridge at a trusted Horizon Launcher configured
+for Microsoft sign-in.
+
+```sh
+web/bridge/target/release/horizon-browser-bridge --launcher /path/to/horizon-launcher
+```
+
+This mode is local to this computer. Without server arguments the player
+can enter public server addresses in the game. To restrict destinations
+or reach a private server, list the allowed addresses after the launcher
+path. The browser never selects an executable or a file on the host.
+
+The bridge starts Horizon Launcher on demand. It shows the launcher's
+Microsoft prompt on the web page and uses its [game handoff](microsoft-account.md#account-status-and-renewal)
+to obtain a fresh Java session. Each browser gets a separate private
+launcher profile. The launcher manages the account in its own encrypted
+store and renews it as needed. Existing desktop accounts are left alone.
+
+A different launcher can also use the [Launch API](api/launch.md#the-session-json)
+with `--session-stdin` or `--session-file PATH` and an explicit server list.
+Pass the private URL on stdout directly to the player's browser. Keep it
+out of logs. The one-use key expires after two minutes. This mode can only
+use the supplied session and cannot renew it.
+
+#### Shared browser sign-in
+
+Use an application with [Minecraft Services access](microsoft-account.md#what-ludovic-registers-needs-his-accounts)
+for this deployment. The [native launcher and bridge](../crates/horizon-protocol/src/minecraft_auth.rs)
+share the Xbox Live, XSTS and Minecraft exchanges. Players use only their
+browser.
+
+* **Microsoft device code** uses `HORIZON_BROWSER_CLIENT_ID` alone. The
+  application must support public client flows and personal accounts.
+* **Microsoft web redirect** uses `HORIZON_BROWSER_CLIENT_ID` and
+  `HORIZON_BROWSER_CLIENT_SECRET` in the bridge environment. Register
+  `http://localhost:3000/callback` or the external HTTPS origin plus
+  `/callback` as the web redirect URI. This uses authorization code with PKCE.
+
+Start the configured bridge with the allowed addresses as separate arguments.
+
+```sh
+web/bridge/target/release/horizon-browser-bridge mc.hypixel.net
+```
+
+#### Staying signed in
+
+Keep the same browser profile, origin and private state directory across
+restarts. The default is `.local/browser-sessions`. To change it, set
+`HORIZON_BROWSER_STATE` to an owner-only directory outside the web root.
+Use a separate directory per deployment. Never publish it.
+
+The browser receives an HttpOnly session cookie. A visit renews it for
+one year when the account can be refreshed. The bridge keeps the current
+Minecraft token in memory and renews it when needed. A configured OAuth
+application requests `offline_access` and keeps the rotating refresh grant
+encrypted with the random cookie key. The personal launcher uses its own
+credential store. Clearing browser cookies or [Microsoft revoking access](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens)
+requires signing in again. Use **Sign out** before clearing cookies to
+remove the corresponding saved profile from the host.
+
+### Private servers
+
+For guest and invitation sign-in, use a private offline-mode
+backend that trusts the bridge. **Restrict the game port to the bridge**
+so players cannot connect directly under another name. These servers can
+derive their own UUIDs from names. Keep existing public servers' authentication
+enabled. Choose one login method per bridge.
+
+* **Local testing** uses `--guest`. Anyone on that machine can choose a name.
+  For example, run `web/bridge/target/release/horizon-browser-bridge --guest 127.0.0.1:25565`.
+  Use a localhost HTTP origin in this mode. Never forward this
+  listener or use guest names for privileges.
+* **Private invitations** work locally or behind HTTPS with no external
+  service. Set `HORIZON_BROWSER_INVITES` to a private file outside the web
+  root. Each line holds a player name, a space and a unique random code.
+  Give each player just their code. The browser form accepts that code
+  and the bridge assigns the name. These are reusable credentials for this
+  server only. Edit the file and restart the bridge to revoke access.
+
+To use invitations, run this from the checkout and keep the generated file
+private.
+
+```sh
+export HORIZON_BROWSER_INVITES="$(mktemp)"
+for player in Alex Sam; do
+  printf '%s %s\n' "$player" "$(openssl rand -hex 24)" >> "$HORIZON_BROWSER_INVITES"
+done
+web/bridge/target/release/horizon-browser-bridge 127.0.0.1:25565
+```
+
+Guest and invitation sessions last up to eight hours and end on restart.
+Realms, LAN discovery, signed chat and custom server login flows are
+outside the current bridge.
+
+### Private hosting
+
+Place a private HTTPS endpoint in front of the static directory or CDN
+and the bridge. The local Rust static host is optional here. One hostname
+keeps cookies, saves and browser requests on the same origin. Match the
+exact path before the query string.
+
+| Browser path | Destination | Cache policy |
+| --- | --- | --- |
+| `/` | Static `launcher.html` for multiplayer or `index.html` for singleplayer only | Revalidate |
+| `/session`, `/login`, `/device`, `/callback`, `/logout` | Bridge on `127.0.0.1:3001` | Bypass |
+| `/socket` | Bridge with WebSocket upgrade and original query | Bypass |
+| All other paths | Private static build, including launcher scripts and game files | Revalidate except hashed media |
+
+Keep the site private at the edge. Strip cookies before forwarding to
+static storage and keep credentials, session files and invitation lists
+outside that directory. Only the bridge needs account configuration.
+Set its `HORIZON_BROWSER_ORIGIN` to the exact external origin
+(e.g. `https://game.example.org`). Preserve the browser's Host, Origin,
+cookies, query strings, redirects and all Set-Cookie headers for bridge
+requests. Exclude callback queries and cookies from logs. Route each
+browser to the same instance throughout sign-in and play. Separate
+instances do not coordinate account renewal or sign-out.
+
+`HORIZON_BROWSER_LIMIT` sets the number of in-memory sessions per instance.
+The default is 128, or eight with a personal launcher. When full, the bridge
+can reclaim an idle saved account and restore it on its next visit. An open
+connection keeps its slot. Guest, invitation and one-use sessions need their
+slot until sign-out or expiry because they have no saved account.
+
+Each session has room for a connection and a simultaneous version check.
+Up to six more sockets per session can use a shared pool for server-list
+pings. The pool size is the session limit clamped to 6–128. Allow two file
+descriptors per live socket, plus room for HTTP, DNS and open files. The
+bridge coalesces lookups for configured servers for 15 seconds. It limits
+concurrent sign-in and renewal requests to the smaller of the session
+limit and 32. Existing play does not wait for these requests.
+
+Serve the static build with `Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Embedder-Policy: require-corp` and the correct MIME types,
+including `application/wasm`. Supply `ETag` or `Last-Modified` and honor
+conditional requests for the WASM and resource pack. The browser
+revalidates these two large files in Cache Storage on each launch when
+space permits. It can run without a cache.
+
+Release builds precompress the WASM, resource pack, manifest and translation
+files once with Brotli when installed, or gzip otherwise. Serve the matching
+`.br` or `.gz` file when accepted, with its original MIME type, the matching
+`Content-Encoding` and `Vary: Accept-Encoding`. The local static host
+does this automatically. Keep the original files for clients
+without that encoding.
+Files under `/media/` have content hashes in their names and can use
+`Cache-Control: private, max-age=31536000, immutable`. Keep older hashes
+available to running games when replacing a build. Multiplayer fetches
+these sound groups and translations on demand. Singleplayer loads them
+before the host can be stopped.
 
 ## Fullscreen and shortcuts
 
@@ -87,8 +300,15 @@ The default command builds and serves. For playing or measuring performance,
 use `python3 tools/browser.py --release`. Use `build` to only build, `install`
 to refresh the web scripts after a JavaScript or CSS edit, or `pack` to
 refresh only the resources. Use `--resources PATH` to point at a different
-prepared directory and `--port NUMBER` to change the port.
-The first build needs Cargo's dependencies.
+prepared directory and `--port NUMBER` to change the port. To update an
+existing installation, run `python3 tools/browser.py pack --precompress`
+and `python3 tools/browser.py install` together before serving it.
+Set `HORIZON_BROWSER_SITE` to an absolute path to build, test or serve a
+separate copy. The build tool and local static host default to `.local/browser`.
+`serve` runs the [Rust static host](../web/browser/host/) with Cargo.
+For an existing binary, set `HORIZON_BROWSER_HOST` to its absolute path
+or run it directly with the same port flags. The first build needs Cargo's
+dependencies.
 The build tool applies target-specific compatibility changes to verified
 dependency sources inside `.local/browser-deps/`.
 
@@ -116,9 +336,9 @@ and the game use different GPUs. On other systems the worker presents to
 the WebGPU canvas directly. Use `?display=direct` or `?display=copy` to
 test either path. Both paths render the entire world with WebGPU.
 
-The port uses the existing developer single-player launch path. It needs no
+Singleplayer uses the existing developer launch path. It needs no
 launcher session, native server, remote API, Microsoft sign-in or Java runtime
-during play. Multiplayer, native mods and desktop integrations such as
+during play. Native mods and desktop integrations such as
 system narration are outside this build. The WASM heap is limited to 4 GiB.
 Large render distances, heavy resource packs and long sessions can
 increase memory pressure.
@@ -144,3 +364,40 @@ that display path explicitly.
 The component probes in `tools/browser-tests/` check the filesystem, GPU,
 audio and input bridges independently. Run `node tools/browser-tests/keyboard.mjs`
 to check shortcut routing without building the game.
+
+To test multiplayer on Linux, build the bridge in debug mode and use a
+native `target/debug/horizon-client` or set `HORIZON_TEST_CLIENT` to its absolute
+path. The test opens an isolated loopback world, uses the in-game server
+list to add and join it, checks movement on the host and signs a player out.
+With `--pair` it also verifies that a second browser profile stays
+connected. Add `--hosted` to exercise invitations, HTTPS, WSS and direct
+path routing at a simulated HTTPS edge. This needs the OpenSSL
+command-line tool. Both variants stop the bridge and start an offline game
+through the surviving static site. The Rust tests use local identity and
+game fixtures.
+
+```sh
+cargo test --locked --manifest-path web/browser/host/Cargo.toml
+cargo test --locked --manifest-path web/bridge/Cargo.toml
+cargo build --locked --manifest-path web/bridge/Cargo.toml
+node tools/browser-tests/multiplayer.mjs --pair
+node tools/browser-tests/multiplayer.mjs --pair --hosted
+cargo test --locked --manifest-path web/bridge/Cargo.toml -- --ignored --test-threads=1 tests::browser_
+```
+
+The last command drives WASM clients through a local OAuth redirect,
+two separate simulated Microsoft device sign-ins behind an HTTPS reverse
+proxy and a one-use launcher session. The Linux test starts a fixture
+launcher. The native host independently verifies each player's username,
+profile and server hash against the test session service. Signing out one
+player leaves the second connected. These tests use local accounts and
+game servers.
+
+On Linux, measure an isolated release bridge with
+`uv run tools/browser-tests/bridge_load.py --players 512 --rounds 96`.
+This loopback probe checks that every simulated player gets their own
+ordered responses and reports process memory, CPU time and payload volume.
+It uses guest sessions and a small TCP fixture. TLS termination, account
+services, encryption, browser downloads and a real game server are
+outside this measurement. Use the browser tests above to verify those
+paths separately with local fixtures.
