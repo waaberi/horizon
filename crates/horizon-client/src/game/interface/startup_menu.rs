@@ -495,7 +495,7 @@ impl Loading {
         if self.loaded.is_none() && !self.delivered {
             loop {
                 match self.receiver.try_recv() {
-                    Ok(LoaderMsg::Ui(gui, root)) => self.set_ui(gui, root),
+                    Ok(LoaderMsg::Ui(gui, root)) => self.set_ui(gui, root)?,
                     Ok(LoaderMsg::Done(result)) => {
                         self.loaded = Some(result);
                         self.delivered = true;
@@ -1393,11 +1393,11 @@ impl Loading {
     }
 
     pub(super) fn draw_menu(&mut self, batch: &mut HudBatch) {
-        let logs = horizon_client::logging::recent_lines();
         let Some(gui) = &self.gui else {
-            // The pack's screens do not exist yet: the boot screen holds the
-            // window, the wordmark and the console's lines while they load.
-            horizon_client::ui_theme::draw_boot(&self.boot, batch, &logs);
+            if let Some(boot) = &self.boot {
+                let logs = horizon_client::logging::recent_lines();
+                horizon_client::ui_theme::draw_boot(boot, batch, &logs);
+            }
             return;
         };
         // `Gui.setScreen` clears the focus of the screen it leaves
@@ -1505,7 +1505,7 @@ impl Loading {
         }
         if let Some(Ok(loaded)) = &mut self.loaded {
             if let Some(loader) = &loaded.rest_loader
-                && !loader.ready()?
+                && !loader.ready()
             {
                 return Ok(());
             }
@@ -1777,7 +1777,7 @@ mod tests {
         Loading {
             window: None,
             renderer: None,
-            boot: horizon_client::hud::HudAtlas::boot(),
+            boot: Some(horizon_client::hud::HudAtlas::boot()),
             gui: None,
             settings: Settings::default(),
             fullscreen: horizon_client::window::FullscreenState::new(false),
@@ -2068,7 +2068,7 @@ mod tests {
             options: Default::default(),
         };
         title.type_text("My world");
-        loading.set_ui(gui(&root), root);
+        loading.set_ui(gui(&root), root).unwrap();
         let action = loading.menu.title.as_ref().unwrap().create_action();
         loading.menu.queue_entry(action, "Player".into());
         assert!(

@@ -262,7 +262,7 @@ impl Game<'_> {
 
     pub(super) fn poll_world_rest(&mut self) -> Result<()> {
         if let Some(loader) = &self.rest_loader
-            && loader.ready()?
+            && loader.ready()
         {
             self.rest_loader
                 .take()

@@ -244,11 +244,11 @@ pub(super) struct WorldRestLoader {
 }
 
 impl WorldRestLoader {
-    pub(super) fn ready(&self) -> Result<bool> {
+    pub(super) fn ready(&self) -> bool {
         // No time limit: the title stays usable while this loads, and a slow
         // disk or a debug build can take minutes. A failure ends the thread
         // and is reported by `finish`.
-        Ok(self.handle.is_finished())
+        self.handle.is_finished()
     }
 
     pub(super) fn finish(self) -> Result<()> {
@@ -300,7 +300,8 @@ pub(super) fn run_loading(
     let loading = Loading {
         window: None,
         renderer: None,
-        boot: horizon_client::hud::HudAtlas::boot(),
+        // The web page already paints the boot screen until the menu has a frame.
+        boot: (!cfg!(target_os = "wasi")).then(horizon_client::hud::HudAtlas::boot),
         gui: None,
         settings,
         fullscreen: horizon_client::window::FullscreenState::new(false),

@@ -6006,12 +6006,15 @@ impl Renderer {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             self.surface.take().and_then(|s| Arc::try_unwrap(s).ok());
     }
+    /// WebGPU can keep the menu atlas on the same device through the handoff.
+    /// Other backends release it before uploading a replacement (#15608).
+    pub fn keeps_loading_atlas(&self) -> bool {
+        self.info.backend == wgpu::Backend::BrowserWebGpu
+    }
     /// Hand the loading screen's device and surface to the first world renderer.
-    /// Reuse the menu atlas on the web. Free it before a replacement upload
-    /// elsewhere so a phone never holds both (#15608).
     pub fn finish_loading(&mut self, next: &mut PreparedTextures) {
         self.release_surface();
-        if cfg!(target_os = "wasi") {
+        if self.keeps_loading_atlas() {
             next.loading_atlas = self.hud.atlas_texture.take();
         } else if let Some(atlas) = &self.hud.atlas_texture {
             atlas.destroy();

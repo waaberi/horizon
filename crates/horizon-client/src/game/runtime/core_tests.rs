@@ -891,7 +891,7 @@ fn world_rest_poll_does_not_wait_for_a_blocked_worker() {
             Ok(())
         }),
     };
-    assert!(!loader.ready().unwrap());
+    assert!(!loader.ready());
     release.send(()).unwrap();
     loader.finish().unwrap();
 }
@@ -907,9 +907,9 @@ fn world_rest_poll_waits_for_a_slow_worker() {
         }),
     };
     // However long it takes, a worker still loading is not an error.
-    assert!(!loader.ready().unwrap());
+    assert!(!loader.ready());
     release.send(()).unwrap();
-    while !loader.ready().unwrap() {
+    while !loader.ready() {
         std::thread::sleep(Duration::from_millis(1));
     }
     loader.finish().unwrap();

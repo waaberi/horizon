@@ -56,7 +56,7 @@ pub(super) struct Loading {
     pub(super) window: Option<Arc<Window>>,
     pub(super) renderer: Option<Renderer>,
     /// The boot screen's atlas, until the pack's GUI atlas replaces it.
-    pub(super) boot: horizon_client::hud::HudAtlas,
+    pub(super) boot: Option<horizon_client::hud::HudAtlas>,
     pub(super) gui: Option<UiResources>,
     pub(super) settings: Settings,
     pub(super) fullscreen: horizon_client::window::FullscreenState,
@@ -97,7 +97,7 @@ impl Loading {
                 || loaded
                     .rest_loader
                     .as_ref()
-                    .is_some_and(|rest| matches!(rest.ready(), Ok(false))))
+                    .is_some_and(|rest| !rest.ready()))
         {
             return false;
         }
@@ -146,13 +146,10 @@ impl Loading {
             horizon_threads::system_menu::suppress(hwnd);
         }
         drop(window_step);
-        // The browser already animates its loading page until the first
-        // present. Build the renderer once the menu atlas arrives in set_ui,
-        // instead of building a temporary renderer for a single boot frame.
-        if cfg!(target_os = "wasi") {
+        let Some(boot) = &self.boot else {
             self.window = Some(window);
             return;
-        }
+        };
         // The renderer takes seconds to build and winit's window sits white
         // until the first frame presents, so paint the boot screen on it and
         // keep repainting it as the console's lines arrive; the wgpu frames
@@ -183,7 +180,7 @@ impl Loading {
         match loading_renderer(
             window.clone(),
             offscreen,
-            Some(&self.boot),
+            Some(boot),
             None,
             None,
             self.settings.horizon.effective_api(),
@@ -228,7 +225,7 @@ impl Loading {
     }
     /// The menu bundle arrived: rebuild the loading screen with the real atlas
     /// and title panorama.
-    pub(super) fn set_ui(&mut self, gui: UiResources, root: PathBuf) {
+    pub(super) fn set_ui(&mut self, mut gui: UiResources, root: PathBuf) -> Result<()> {
         log::info!(
             "Horizon: loading the title artwork after {} ms",
             self.started.elapsed().as_millis()
@@ -240,46 +237,42 @@ impl Loading {
         super::startup_menu::list_menu_mods(&mut self.settings.mods);
         self.menu
             .set_root(root, &self.settings, additional.into(), &gui.splashes);
-        self.gui = Some(gui);
         self.title_drawn = false;
         horizon_client::ui_theme::reset_atlas();
-        #[cfg(not(target_os = "wasi"))]
+        self.boot = None;
+        if let Some(window) = self.window.clone() {
+            let renderer = self.menu_renderer(window, &gui)?;
+            // Leave the CPU copy alone during a GPU handoff. The first
+            // game frame packs it on every platform.
+            if !renderer.keeps_loading_atlas() {
+                gui.atlas.pack_pixels();
+            }
+            self.renderer = Some(renderer);
+            self.ui_at = Some(Instant::now());
+        }
+        self.gui = Some(gui);
+        // Apply the saved display settings to the renderer that will draw
+        // the menu, even when there was no preceding boot renderer.
         self.apply_menu_settings();
-        let Some(window) = self.window.clone() else {
-            return;
-        };
+        Ok(())
+    }
+
+    fn menu_renderer(&mut self, window: Arc<Window>, gui: &UiResources) -> Result<Renderer> {
         let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
         if let Some(renderer) = &mut self.renderer {
             renderer.release_surface();
         }
-        let bundle = self.gui.as_ref().expect("the menu bundle was just set");
         let _step = startup::step("renderer.title_artwork");
-        match loading_renderer(
+        loading_renderer(
             window,
             offscreen,
-            Some(&bundle.atlas),
-            Some(&bundle.panorama),
+            Some(&gui.atlas),
+            Some(&gui.panorama),
             self.renderer.as_ref(),
             self.settings.horizon.effective_api(),
             shader_packs::picked_pack_shape(&self.settings).ray_tracing,
             self.settings.horizon.ray_tracing,
-        ) {
-            Ok(r) => {
-                self.renderer = Some(r);
-                #[cfg(target_os = "wasi")]
-                self.apply_menu_settings();
-                // The web handoff keeps the GPU texture. Avoid waiting on
-                // compression or unpacking these pixels during that handoff.
-                // The game's first frame packs them on every platform.
-                #[cfg(not(target_os = "wasi"))]
-                if let Some(gui) = &mut self.gui {
-                    gui.atlas.pack_pixels();
-                }
-            }
-            Err(e) => self.error = Some(e),
-        }
-        // The title frame's wait starts once its renderer is built.
-        self.ui_at = Some(Instant::now());
+        )
     }
     pub(super) fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // The loop may run once more after exit(): keep the first error, the
@@ -344,13 +337,16 @@ impl Loading {
                 Ok(true) if self.gui.is_some() && self.menu.pending.is_none() => {
                     self.title_drawn = true;
                 }
-                Ok(false) if cfg!(target_os = "wasi") => return,
-                Ok(_) => {}
-                Err(e) if cfg!(target_os = "wasi") => {
-                    self.error = Some(e);
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(e) => {
+                    if cfg!(target_os = "wasi") {
+                        self.error = Some(e);
+                    } else {
+                        log::warn!("Horizon: loading screen frame failed: {e}");
+                    }
                     return;
                 }
-                Err(e) => log::warn!("Horizon: loading screen frame failed: {e}"),
             }
         }
         if !self.shown {
