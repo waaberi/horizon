@@ -614,18 +614,10 @@ impl Items {
     ) -> Self {
         let mut items = self.clone();
         if let Some(tags) = block_tags {
-            items.block_tag_order = tags.clone();
-            items.block_tags = tags
-                .into_iter()
-                .map(|(name, members)| (name, members.into_iter().collect()))
-                .collect();
+            items.set_tags(TagRegistry::Block, tags);
         }
         if let Some(tags) = item_tags {
-            items.item_tags = tags
-                .iter()
-                .map(|(name, members)| (name.clone(), members.iter().cloned().collect()))
-                .collect();
-            items.item_tag_order = tags;
+            items.set_tags(TagRegistry::Item, tags);
         }
         if let Some(tags) = entity_type_tags {
             items.entity_type_tags = Arc::new(
@@ -751,6 +743,13 @@ fn load_songs(root: &Path, overlay: &PackOverlay) -> HashMap<String, Song> {
         })
         .collect()
 }
+/// Build membership and ordered lookups from the same resolved tag lists.
+fn tag_sets(tags: &HashMap<String, Vec<String>>) -> HashMap<String, HashSet<String>> {
+    tags.iter()
+        .map(|(tag, members)| (tag.clone(), members.iter().cloned().collect()))
+        .collect()
+}
+
 pub fn load_tags(
     root: &Path,
     kind: &str,
@@ -1360,6 +1359,9 @@ impl Items {
         let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
             root, overlay, defaults,
         )?);
+        let block_tag_order = load_tag_lists(root, "block", overlay)?;
+        let item_tag_order = load_tag_lists(root, "item", overlay)?;
+        let fluid_tag_order = load_tag_lists(root, "fluid", overlay)?;
         Ok(Self {
             items: Arc::new(items),
             block_items: Default::default(),
@@ -1372,12 +1374,12 @@ impl Items {
             mob_visibility,
             order,
             registry_order,
-            block_tags: load_tags(root, "block", overlay)?,
-            item_tags: load_tags(root, "item", overlay)?,
-            fluid_tags: load_tags(root, "fluid", overlay)?,
-            item_tag_order: load_tag_lists(root, "item", overlay)?,
-            block_tag_order: load_tag_lists(root, "block", overlay)?,
-            fluid_tag_order: load_tag_lists(root, "fluid", overlay)?,
+            block_tags: tag_sets(&block_tag_order),
+            item_tags: tag_sets(&item_tag_order),
+            fluid_tags: tag_sets(&fluid_tag_order),
+            item_tag_order,
+            block_tag_order,
+            fluid_tag_order,
             biome_tag_order: load_tag_lists(root, "worldgen/biome", overlay)?,
             structure_tag_order: load_tag_lists(root, "worldgen/structure", overlay)?,
             entity_type_tags: Arc::new(entity_tags),
@@ -1476,10 +1478,7 @@ impl Items {
             TagRegistry::Item => (&mut self.item_tags, &mut self.item_tag_order),
             TagRegistry::Fluid => (&mut self.fluid_tags, &mut self.fluid_tag_order),
         };
-        *sets = tags
-            .iter()
-            .map(|(tag, members)| (tag.clone(), members.iter().cloned().collect()))
-            .collect();
+        *sets = tag_sets(&tags);
         *order = tags;
     }
     /// Whether `block` is in the block tag `tag` (`minecraft:fire`, no `#`).
