@@ -174,37 +174,22 @@ static REGISTRY: OnceLock<HashMap<String, TrialConfig>> = OnceLock::new();
 pub fn load_registry(root: &Path) {
     REGISTRY.get_or_init(|| {
         let mut out = HashMap::new();
-        let Ok(namespaces) = std::fs::read_dir(root.join("data")) else {
-            return out;
-        };
-        for ns in namespaces.flatten() {
-            let base = ns.path().join("trial_spawner");
-            let mut stack = vec![base.clone()];
-            while let Some(dir) = stack.pop() {
-                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        stack.push(path);
-                        continue;
-                    }
-                    let (Ok(rel), Some(ns)) = (
-                        path.with_extension("")
-                            .strip_prefix(&base)
-                            .map(Path::to_path_buf),
-                        ns.file_name().to_str().map(str::to_owned),
-                    ) else {
-                        continue;
-                    };
-                    let config = horizon_world::json_file::read(&path)
-                        .ok()
-                        .and_then(|v| TrialConfig::decode(&crate::scoreboard::json_to_tag(&v)));
-                    match config {
-                        Some(c) => {
-                            let id = rel.to_string_lossy().replace('\\', "/");
-                            out.insert(format!("{ns}:{id}"), c);
-                        }
-                        None => log::warn!("Horizon: bad trial spawner config {}", path.display()),
-                    }
+        let data = root.join("data");
+        for namespace in crate::json_folder::namespaces(&data) {
+            let dir = data.join(&namespace).join("trial_spawner");
+            let Ok(folder) = crate::json_folder::read(&dir) else {
+                continue;
+            };
+            for file in &folder.files {
+                let config = file
+                    .bytes()
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                    .and_then(|v| TrialConfig::decode(&crate::scoreboard::json_to_tag(&v)));
+                if let Some(config) = config {
+                    out.insert(format!("{namespace}:{}", file.name), config);
+                } else {
+                    log::warn!("Horizon: bad trial spawner config {}", file.path.display());
                 }
             }
         }

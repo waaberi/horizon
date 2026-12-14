@@ -493,19 +493,10 @@ static RESOURCE_IDS: Mutex<Vec<(PathBuf, Arc<ResourceIds>)>> = Mutex::new(Vec::n
 
 /// The `minecraft:` ids of the `.json` files directly in `dir`, sorted.
 fn json_ids_in(dir: &Path) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(dir)
+    horizon_world::json_folder::direct_names(dir)
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            e.file_name()
-                .to_str()?
-                .strip_suffix(".json")
-                .map(|n| format!("minecraft:{n}"))
-        })
-        .collect();
-    out.sort();
-    out
+        .map(|name| format!("minecraft:{name}"))
+        .collect()
 }
 
 /// The overworld clock's timelines (with their periods) and their time
@@ -515,9 +506,7 @@ fn overworld_timelines(root: &Path) -> (Vec<(String, Option<i64>)>, Vec<(String,
     let (mut timelines, mut markers) = (Vec::new(), Vec::new());
     for name in json_ids_in(&dir) {
         let path = dir.join(format!("{}.json", name.trim_start_matches("minecraft:")));
-        let Ok(v) =
-            serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap_or_default())
-        else {
+        let Ok(v) = horizon_world::json_file::read::<serde_json::Value>(&path) else {
             continue;
         };
         if v["clock"].as_str() != Some("minecraft:overworld") {
@@ -619,9 +608,8 @@ pub(super) fn command_export(dir: &Path, keep: bool) -> Option<Arc<Registries>> 
     if let Some((_, export)) = cache.iter().find(|(cached, _)| cached == dir) {
         return export.clone();
     }
-    let export = std::fs::read(dir.join("command-registries.json"))
+    let export = horizon_world::json_file::read(&dir.join("command-registries.json"))
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .map(|export| Arc::new(Registries::from_export(&export)));
     if keep {
         cache.push((dir.to_owned(), export.clone()));
@@ -633,16 +621,7 @@ pub(super) fn command_export(dir: &Path, keep: bool) -> Option<Arc<Registries>> 
 /// namespace of `root` (vanilla's and the content mods'), sorted.
 fn json_ids_of_every_namespace(root: &Path, kind: &str) -> Vec<String> {
     let data = root.join("data");
-    let mut namespaces: std::collections::BTreeSet<String> = std::fs::read_dir(&data)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    // A prepared root's namespaces live in its data file, not on the disk.
-    namespaces.extend(horizon_core::prepared_files::subfolders(&data));
-    let mut out: Vec<String> = namespaces
+    let mut out: Vec<String> = horizon_world::json_folder::namespaces(&data)
         .iter()
         .flat_map(|ns| ids_in(&data.join(ns).join(kind), "json", ns))
         .collect();

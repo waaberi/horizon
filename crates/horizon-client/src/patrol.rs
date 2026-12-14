@@ -197,28 +197,13 @@ impl GameplayAttributes {
     pub fn load(root: &std::path::Path) -> Self {
         use serde_json::Value;
         let data = root.join("data/minecraft");
-        let read = |p: std::path::PathBuf| -> Option<Value> {
-            serde_json::from_slice(&std::fs::read(p).ok()?).ok()
-        };
-        let list = |dir: &str| -> Vec<(String, Value)> {
-            let mut out = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(data.join(dir)) {
-                for e in entries.flatten() {
-                    let path = e.path();
-                    if let (Some(stem), Some(v)) = (
-                        path.file_stem().and_then(|s| s.to_str()).map(str::to_owned),
-                        read(path.clone()),
-                    ) {
-                        out.push((format!("minecraft:{stem}"), v));
-                    }
-                }
-            }
-            out
+        let list = |dir: &str| {
+            crate::json_folder::direct_values(&data.join(dir))
+                .map(|(name, json)| (format!("minecraft:{name}"), json))
         };
         let keys = [CAN_PILLAGER_PATROL_SPAWN, CAN_START_RAID];
         let mut out = Self::default();
-        let timelines: std::collections::HashMap<String, Value> =
-            list("timeline").into_iter().collect();
+        let timelines: std::collections::HashMap<String, Value> = list("timeline").collect();
         // Tag values with nested tags and removals resolved.
         fn tag(data: &std::path::Path, name: &str, out: &mut Vec<String>) {
             fn resolve(
@@ -233,9 +218,8 @@ impl GameplayAttributes {
                     return Vec::new();
                 }
                 let file = data.join(format!("tags/timeline/{name}.json"));
-                let members = std::fs::read(file)
+                let members = horizon_world::json_file::read(&file)
                     .ok()
-                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
                     .map(|v| {
                         horizon_world::tag_layers::TagLayers::from_file(&v)
                             .build(|child| resolve(data, child, active))

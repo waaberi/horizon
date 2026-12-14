@@ -6,7 +6,7 @@ mod ingredient_defaults;
 #[path = "loot_query.rs"]
 mod loot_query;
 use crate::{Result, blocks::BlockFacts};
-use horizon_core::random::RandomSource;
+use horizon_core::{prepared_files::read_source, random::RandomSource};
 use horizon_world::registry::{BlockRegistry, BlockStateId};
 use horizon_world::{
     item_defaults::ItemDefaults,
@@ -501,11 +501,11 @@ impl std::hash::Hash for ItemStack {
 /// `order`'s items in the registry's order (`command-registries.json`'s
 /// `items`, exported from the game); `order` itself when that is missing.
 fn registry_order(root: &Path, order: &[Arc<str>]) -> Vec<Arc<str>> {
-    let listed: Vec<String> = fs::read(root.join("command-registries.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| serde_json::from_value(v["items"].clone()).ok())
-        .unwrap_or_default();
+    let listed: Vec<String> =
+        horizon_world::json_file::read::<Value>(&root.join("command-registries.json"))
+            .ok()
+            .and_then(|mut v| serde_json::from_value(v.get_mut("items")?.take()).ok())
+            .unwrap_or_default();
     if listed.is_empty() {
         return order.to_vec();
     }
@@ -915,7 +915,7 @@ fn frozen_registry_ids(root: &Path, kind: &str) -> Option<HashSet<String>> {
         }
     };
     if kind == "entity_type"
-        && let Ok(bytes) = fs::read(root.join("entity-types.json"))
+        && let Ok(bytes) = read_source(&root.join("entity-types.json"))
     {
         let rows: HashMap<String, serde::de::IgnoredAny> = serde_json::from_slice(&bytes)
             .inspect_err(|e| log::warn!("Horizon: entity-types.json is unreadable: {e}"))
@@ -934,7 +934,7 @@ fn frozen_registry_ids(root: &Path, kind: &str) -> Option<HashSet<String>> {
     struct Ids {
         ids: Vec<String>,
     }
-    let bytes = fs::read(root.join("command-registries.json")).ok()?;
+    let bytes = read_source(&root.join("command-registries.json")).ok()?;
     let export: Export = serde_json::from_slice(&bytes)
         .inspect_err(|e| log::warn!("Horizon: command-registries.json is unreadable: {e}"))
         .ok()?;
@@ -1043,7 +1043,7 @@ impl Items {
         struct Fields {
             block: Option<String>,
         }
-        let bindings = match fs::read(root.join("block-behaviours.json")) {
+        let bindings = match read_source(&root.join("block-behaviours.json")) {
             Ok(bytes) => serde_json::from_slice::<Bindings>(&bytes)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Bindings::default(),
             Err(error) => return Err(error.into()),
@@ -1071,7 +1071,7 @@ impl Items {
                 .collect(),
         );
         let path = root.join(MOD_ITEM_BLOCKS);
-        match fs::read(&path) {
+        match read_source(&path) {
             Ok(bytes) => {
                 let mappings: HashMap<String, String> = serde_json::from_slice(&bytes)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1122,7 +1122,7 @@ impl Items {
         let entity_tags = load_tags(root, "entity_type", overlay)?;
         let by_item = |name: &str| -> Result<HashMap<String, String>> {
             let path = root.join(name);
-            match fs::read(&path) {
+            match read_source(&path) {
                 Ok(bytes) => Ok(serde_json::from_slice(&bytes)
                     .map_err(|e| format!("{}: {e}", path.display()))?),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
@@ -1133,7 +1133,7 @@ impl Items {
         let mod_templates = by_item(MOD_ITEM_TEMPLATES)?;
         let path = root.join(MOD_ITEM_ARM_POSES);
         let mod_arm_poses: HashMap<String, horizon_core::arm_pose::ArmPose> =
-            match fs::read(&path) {
+            match read_source(&path) {
                 Ok(bytes) => serde_json::from_slice(&bytes)
                     .map_err(|e| format!("{}: {e}", path.display()))?,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),

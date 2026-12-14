@@ -1,6 +1,6 @@
 //! The namespaces content mods add to a resource root, which loaders read
 //! besides `minecraft`.
-use std::{fs, path::Path};
+use std::path::Path;
 
 /// In a root built here: the namespaces the content mods own (their ids and
 /// listed namespaces), which loaders read besides `minecraft`.
@@ -9,7 +9,7 @@ pub const MARKER: &str = "horizon-mod-content.json";
 /// The content mods' namespaces in a root built by `mod_content::build`; none in any
 /// other root, so vanilla's loaders read exactly what they did.
 pub fn namespaces(root: &Path) -> Vec<String> {
-    fs::read(root.join(MARKER))
+    horizon_core::prepared_files::read_source(&root.join(MARKER))
         .ok()
         .map(|bytes| decode_namespaces(&bytes))
         .unwrap_or_default()

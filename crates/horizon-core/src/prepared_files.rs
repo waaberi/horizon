@@ -106,6 +106,11 @@ impl PreparedFiles {
     pub fn read_head(&self, name: &str, max: u64) -> Option<io::Result<Vec<u8>>> {
         Some(self.read_entry(self.entry(name)?, max))
     }
+    /// The caller has already established this index owns the path.
+    fn read_indexed(&self, name: &str, max: u64) -> io::Result<Vec<u8>> {
+        self.read_head(name, max)
+            .unwrap_or_else(|| Err(io::ErrorKind::NotFound.into()))
+    }
     fn read_entry(&self, entry: &Entry, max: u64) -> io::Result<Vec<u8>> {
         let mut bytes = vec![0; entry.len.min(max) as usize];
         if bytes.is_empty() {
@@ -331,18 +336,14 @@ pub fn is_file(path: &Path) -> bool {
 }
 
 fn read_prepared(path: &Path, max: u64) -> Option<io::Result<Vec<u8>>> {
-    lookup(path, |files, name| {
-        files
-            .read_head(name, max)
-            .unwrap_or_else(|| Err(io::ErrorKind::NotFound.into()))
-    })
+    lookup(path, |files, name| files.read_indexed(name, max))
 }
 
 /// The original resource, bypassing the optional disk index. Snapshot
 /// writers must hash the same loose files whose metadata they checked.
 pub fn read_source(path: &Path) -> io::Result<Vec<u8>> {
-    if let Some(bytes) = mounted(path).and_then(|file| file.packed_bytes()) {
-        return Ok(bytes);
+    if let Some(file) = mounted(path) {
+        return file.files.read_indexed(&file.name, u64::MAX);
     }
     fs::read(path)
 }
@@ -684,6 +685,14 @@ mod tests {
         );
         assert!(read(&assets.join("empty")).unwrap().is_empty());
         assert_eq!(read(&locale).unwrap(), b"lang");
+        assert_eq!(read_source(&locale).unwrap(), b"lang");
+        // This loose fixture exists outside the mounted index.
+        assert_eq!(
+            read_source(&root.join("worldgen/biomes.json"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
         assert_eq!(read_head(&locale, 2).unwrap(), b"la");
         assert_eq!(
             mounted(&assets).unwrap().list("minecraft/sounds/"),

@@ -153,11 +153,11 @@ pub(super) fn component_registry(
     let mut registry = horizon_client_core::registries::Registries::default();
     let path = root.join("command-registries.json");
     if path.exists() {
-        registry.fill_from_export(&serde_json::from_slice(&fs::read(path)?)?);
+        registry.fill_from_export(&serde_json::from_slice(&read_source(&path)?)?);
     }
     let path = root.join("registries.json");
     if path.exists() {
-        let json: Value = serde_json::from_slice(&fs::read(path)?)?;
+        let json: Value = serde_json::from_slice(&read_source(&path)?)?;
         if let Some(entries) = json["minecraft:data_component_type"]["entries"].as_object() {
             registry
                 .by_registry
@@ -176,7 +176,7 @@ pub(super) fn component_registry(
     // The prepared entity table includes content-mod types, unlike a vanilla-only
     // command export. Re-read it for each catalog/load, including pack reload.
     let path = root.join("entity-types.json");
-    let entity_ids = match fs::read(&path) {
+    let entity_ids = match read_source(&path) {
         Ok(bytes) => {
             let rows: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
             Some(

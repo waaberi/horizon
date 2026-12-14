@@ -171,12 +171,61 @@ pub fn namespaces(data: &Path) -> Vec<String> {
     out
 }
 
-/// The `.json` files under `dir` and its subfolders, in name order: each
-/// one's path inside the folder without the extension (`a/b`) and its file.
-/// An error when `dir` itself can't be listed; a subfolder or an entry that
-/// can't be is warned and skipped, as vanilla's `PathPackResources` keeps
-/// what it found.
-pub fn list(dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+// Some registries enumerate only immediate children. Keep their loose-file
+// lookup fresh on reload, and use the immutable mount when it owns the folder.
+fn children(dir: &Path) -> Vec<PathBuf> {
+    if let Some(mount) = horizon_core::prepared_files::mounted(dir) {
+        return mount
+            .list("")
+            .into_iter()
+            .filter(|name| !name.contains('/'))
+            .map(|name| dir.join(name))
+            .collect();
+    }
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Sorted direct JSON file stems. Invalid JSON still occupies its registry slot.
+pub fn direct_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = children(dir)
+        .into_iter()
+        .filter_map(|path| {
+            path.file_name()?
+                .to_str()?
+                .strip_suffix(".json")
+                .map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The loose environment tables use the file stem as the id and skip unreadable files.
+pub fn direct_values(dir: &Path) -> impl Iterator<Item = (String, serde_json::Value)> + use<> {
+    children(dir).into_iter().filter_map(|path| {
+        let name = path.file_stem()?.to_str()?.to_owned();
+        Some((name, crate::json_file::read(&path).ok()?))
+    })
+}
+
+fn json_paths(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    if let Some(mount) = horizon_core::prepared_files::mounted(dir) {
+        let paths = mount.list("");
+        // Mounted directories exist only as prefixes of files in the index.
+        if paths.is_empty() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        return Ok(paths
+            .into_iter()
+            .filter(|name| name.ends_with(".json"))
+            .map(|name| dir.join(name))
+            .collect());
+    }
     let mut files = Vec::new();
     let mut stack = vec![fs::read_dir(dir)?];
     while let Some(entries) = stack.pop() {
@@ -199,7 +248,16 @@ pub fn list(dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
             }
         }
     }
-    let mut named: Vec<(String, PathBuf)> = files
+    Ok(files)
+}
+
+/// The `.json` files under `dir` and its subfolders, in name order: each
+/// one's path inside the folder without the extension (`a/b`) and its file.
+/// An error when `dir` itself can't be listed; a subfolder or an entry that
+/// can't be is warned and skipped, as vanilla's `PathPackResources` keeps
+/// what it found.
+pub fn list(dir: &Path) -> io::Result<Vec<(String, PathBuf)>> {
+    let mut named: Vec<(String, PathBuf)> = json_paths(dir)?
         .into_iter()
         .map(|path| {
             let inside = path.strip_prefix(dir).unwrap_or(&path).with_extension("");

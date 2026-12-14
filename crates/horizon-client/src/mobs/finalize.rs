@@ -27,7 +27,7 @@ use crate::{enchant::Enchantments, items::Items};
 use horizon_core::equipment_slot::EquipmentSlot;
 use horizon_core::{geometry::Aabb, random::RandomSource};
 use serde_json::Value;
-use std::{fs, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 /// What a level's finalizeSpawn event decided for a mob another mob's
 /// finalizeSpawn created: the rider is dropped, added without its own rolls,
@@ -159,24 +159,11 @@ pub struct VariantRegistry {
 }
 impl VariantRegistry {
     fn load(dir: &Path, structure_tags: &dyn Fn(&str) -> Vec<String>) -> Self {
-        let mut names: Vec<String> = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                e.file_name()
-                    .to_str()
-                    .and_then(|n| n.strip_suffix(".json"))
-                    .map(str::to_owned)
-            })
-            .collect();
-        names.sort();
+        let names = crate::json_folder::direct_names(dir);
         let mut selectors = Vec::new();
         for (i, name) in names.iter().enumerate() {
-            let Ok(bytes) = fs::read(dir.join(format!("{name}.json"))) else {
-                continue;
-            };
-            let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+            let Ok(v) = horizon_world::json_file::read::<Value>(&dir.join(format!("{name}.json")))
+            else {
                 continue;
             };
             for s in v["spawn_conditions"].as_array().into_iter().flatten() {
@@ -294,10 +281,7 @@ impl SpawnRegistries {
         let structure_tag = |tag: &str| -> Vec<String> {
             let path = tag.strip_prefix("minecraft:").unwrap_or(tag);
             let file = data.join(format!("tags/worldgen/structure/{path}.json"));
-            let Ok(bytes) = fs::read(file) else {
-                return Vec::new();
-            };
-            serde_json::from_slice::<Value>(&bytes)
+            horizon_world::json_file::read::<Value>(&file)
                 .ok()
                 .and_then(|v| v["values"].as_array().cloned())
                 .into_iter()
