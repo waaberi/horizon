@@ -6,11 +6,13 @@ use std::collections::HashMap;
 
 type Entry = (String, u32, u32);
 
+#[derive(Default)]
 pub(super) struct Sprites {
     entries: Vec<Entry>,
-    names: Vec<String>,
+    rejected: Vec<String>,
 }
 
+#[cfg(test)]
 pub(super) fn load(
     root: &ResourceSource,
     padding: u32,
@@ -36,9 +38,8 @@ pub(super) fn read(root: &ResourceSource) -> Sprites {
         .ok()
     };
     let mut entries = vec![("minecraft:missingno".into(), 16, 16)];
-    let mut names = Vec::new();
+    let mut rejected = Vec::new();
     for (id, origin) in atlas_sources::list(sources, &textures, &mut atlas_sources::unasked) {
-        names.push(id.clone());
         let dimensions = match &origin {
             atlas_sources::SpriteOrigin::File(texture) => (|| {
                 let (w, h, _) = decode(texture, "textures")?;
@@ -76,9 +77,11 @@ pub(super) fn read(root: &ResourceSource) -> Sprites {
         };
         if let Some((w, h)) = dimensions {
             entries.push((id, w, h));
+        } else {
+            rejected.push(id);
         }
     }
-    Sprites { entries, names }
+    Sprites { entries, rejected }
 }
 
 pub(super) fn pack(
@@ -92,11 +95,15 @@ pub(super) fn pack(
         ))
     })?;
     // TextureAtlas.getSprite returns missingno for rejected or unplaced source sprites.
-    if let Some(missing) = sprites.get("missingno").copied() {
-        for name in &input.names {
-            sprites
-                .entry(super::sprite_name(name).to_owned())
-                .or_insert(missing);
+    if sprites.len() < input.entries.len() + input.rejected.len()
+        && let Some(missing) = sprites.get("missingno").copied()
+    {
+        let names = input.entries.iter().map(|(name, _, _)| name);
+        for name in names.chain(&input.rejected) {
+            let name = super::sprite_name(name);
+            if !sprites.contains_key(name) {
+                sprites.insert(name.to_owned(), missing);
+            }
         }
     }
     Ok(sprites)
