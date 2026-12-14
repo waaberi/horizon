@@ -119,30 +119,41 @@ fn alpha_float(p: [u8; 4]) -> f32 {
 /// subsampled 4x4 per texel) whose scaled alpha passes `alpha_ref`.
 fn alpha_test_coverage(image: &Image, alpha_ref: f32, alpha_scale: f32) -> f32 {
     let (width, height) = (image.width as i32, image.height as i32);
+    let cells = ((width - 1) * (height - 1)) as f32;
+    if width < 2 || height < 2 {
+        return 0.0 / cells;
+    }
     let mut coverage = 0.0f32;
     let a =
         |x: i32, y: i32| (alpha_float(image.get(x as u32, y as u32)) * alpha_scale).clamp(0.0, 1.0);
     for y in 0..height - 1 {
-        for x in 0..width - 1 {
-            let (a00, a10, a01, a11) = (a(x, y), a(x + 1, y), a(x, y + 1), a(x + 1, y + 1));
-            let mut texel = 0.0f32;
-            for sy in 0..4 {
-                let fy = (sy as f32 + 0.5) / 4.0;
-                for sx in 0..4 {
-                    let fx = (sx as f32 + 0.5) / 4.0;
+        let mut left = (a(0, y), a(0, y + 1));
+        for x in 1..width {
+            let (a00, a01) = left;
+            let (a10, a11) = (a(x, y), a(x, y + 1));
+            left = (a10, a11);
+            // Fully clear and fully opaque cells have the same result at
+            // every sample. For mixed cells keep vanilla's f32 evaluation order.
+            let corners = [a00, a10, a01, a11];
+            if corners == [0.0; 4] || corners == [1.0; 4] {
+                coverage += a00;
+                continue;
+            }
+            const CENTERS: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
+            let mut texel = 0u32;
+            for fy in CENTERS {
+                for fx in CENTERS {
                     let alpha = a00 * (1.0 - fx) * (1.0 - fy)
                         + a10 * fx * (1.0 - fy)
                         + a01 * (1.0 - fx) * fy
                         + a11 * fx * fy;
-                    if alpha > alpha_ref {
-                        texel += 1.0;
-                    }
+                    texel += u32::from(alpha > alpha_ref);
                 }
             }
-            coverage += texel / 16.0;
+            coverage += texel as f32 / 16.0;
         }
     }
-    coverage / ((width - 1) * (height - 1)) as f32
+    coverage / cells
 }
 
 /// `MipmapGenerator.scaleAlphaToCoverage`: five bisection steps for the
@@ -181,14 +192,12 @@ fn solidify(image: &mut Image) {
     let (width, height) = (image.width as i32, image.height as i32);
     let n = image.pixels.len();
     let mut nearest = vec![[0u8; 4]; n];
-    let mut distance = vec![i32::MAX; n];
-    let mut queue = std::collections::VecDeque::new();
+    let mut queue = std::collections::VecDeque::with_capacity(n);
     for x in 0..width {
         for y in 0..height {
             let i = (x + y * width) as usize;
             let p = image.pixels[i];
             if p[3] != 0 {
-                distance[i] = 0;
                 nearest[i] = p;
                 queue.push_back(i);
             }
@@ -200,8 +209,9 @@ fn solidify(image: &mut Image) {
             let (nx, ny) = (x + dx, y + dy);
             if nx >= 0 && ny >= 0 && nx < width && ny < height {
                 let j = (nx + ny * width) as usize;
-                if distance[j] > distance[i] + 1 {
-                    distance[j] = distance[i] + 1;
+                // All sources enter the queue first, in vanilla order.
+                // The first color to reach a pixel wins every distance tie.
+                if nearest[j][3] == 0 {
                     nearest[j] = nearest[i];
                     queue.push_back(j);
                 }
@@ -341,8 +351,8 @@ fn generate_native(mut base: Image, levels: u32, settings: Settings) -> Vec<Imag
             height,
             pixels: vec![[0; 4]; (width * height) as usize],
         };
-        for x in 0..width {
-            for y in 0..height {
+        for y in 0..height {
+            for x in 0..width {
                 let c = [
                     last.get(x * 2, y * 2),
                     last.get(x * 2 + 1, y * 2),
