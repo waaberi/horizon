@@ -927,6 +927,10 @@ pub(super) fn load_resources(
         game_cpu,
         entity_models,
         renderer_cpu,
+        // Walking sounds/ makes thousands of synchronous filesystem calls
+        // in the browser. Only opening the device needs the window thread.
+        sounds: (cfg!(target_os = "wasi") && menu && !headless)
+            .then(|| horizon_client::sound_events::SoundRegistry::load(&pack.source)),
         root,
         pack_error,
         resources,

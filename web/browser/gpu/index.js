@@ -1,29 +1,70 @@
 // Browser half of the wgpu custom backend. The game worker owns the device,
 // canvas and GPU handles. Releasing a final Arc on a helper worker is allowed
 // when its host forwards the ID back to the game worker.
-export async function requestAdapter(copyFrame = false) {
-  // Prefer the integrated GPU when pixels will be read back to system RAM.
-  const choices = ["high-performance", "low-power"];
-  if (copyFrame) choices.reverse();
-  for (const powerPreference of choices) {
-    const adapter = await navigator.gpu?.requestAdapter({ powerPreference });
-    if (adapter) return adapter;
+// On Linux, importing a canvas across GPUs can lose the device or present
+// black. Test the actual backing size on a disposable device before handing
+// the real canvas to the worker. Green has the same offset in RGBA and BGRA.
+async function canPresent(adapter, { width, height }) {
+  let device, image;
+  try {
+    device = await adapter.requestDevice();
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext("webgpu");
+    context.configure({
+      device, format: navigator.gpu.getPreferredCanvasFormat(),
+      usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    device.queue.writeTexture(
+      { texture: context.getCurrentTexture() }, new Uint8Array([0, 255, 0, 255]), {}, [1, 1],
+    );
+    image = canvas.transferToImageBitmap();
+    const check = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+    check.drawImage(image, 0, 0);
+    const [r, g, b] = check.getImageData(0, 0, 1, 1).data;
+    return r === 0 && g === 255 && b === 0;
+  } catch {
+    return false;
+  } finally {
+    image?.close();
+    device?.destroy();
   }
-  return null;
+}
+
+export async function chooseDisplay(mode, size) {
+  if (!navigator.gpu) return;
+  const copy = mode === "copy";
+  const probe = !copy && mode !== "direct" && navigator.platform.startsWith("Linux");
+  const choices = ["high-performance", "low-power"];
+  if (copy) choices.reverse();
+  let fallback;
+  for (const powerPreference of choices) {
+    let adapter = await navigator.gpu.requestAdapter({ powerPreference });
+    // Chromium may return null on the first request while Vulkan starts.
+    if (!adapter && powerPreference === choices[0]) {
+      adapter = await navigator.gpu.requestAdapter({ powerPreference });
+    }
+    if (!adapter) continue;
+    if (!probe || await canPresent(adapter, size)) return { copy, powerPreference };
+    // Prefer the integrated GPU when pixels must be read back to system RAM.
+    fallback = { copy: true, powerPreference };
+  }
+  return fallback;
 }
 
 // Some Linux drivers lose the entire WebGPU device when Chromium imports
 // the canvas texture into ANGLE. Read the finished surface into two reusable
-// buffers instead. The game worker waits for the older frame before reuse.
+// buffers instead. An uncapped game can render while the page is still
+// displaying both buffers. In that case wait for a later repaint to copy.
 function copiedFrames(device, display) {
   const slots = [{}, {}];
-  let next = 0;
-  return async surface => {
+  return surface => {
+    const slot = slots.pop();
+    if (slot) return read(surface, slot).finally(() => slots.push(slot));
+  };
+  async function read(surface, slot) {
     const { width, height } = surface;
     const stride = Math.ceil(width / 64) * 64; // WebGPU rows are aligned to 256 bytes.
     const size = stride * height * 4;
-    const slot = slots[next];
-    next ^= 1;
     if (slot.pixels?.byteLength !== size) {
       slot.buffer?.destroy();
       slot.buffer = device.createBuffer({
@@ -40,10 +81,10 @@ function copiedFrames(device, display) {
     slot.pixels.set(new Uint8Array(slot.buffer.getMappedRange()));
     slot.buffer.unmap();
     slot.pixels = await display(slot.pixels, width, stride);
-  };
+  }
 }
 
-export async function createGpu({ canvas, memory, release, display }) {
+export async function createGpu({ canvas, memory, release, display, powerPreference = "high-performance" }) {
   if (!canvas) {
     return {
       horizon_gpu: new Proxy({}, {
@@ -55,7 +96,7 @@ export async function createGpu({ canvas, memory, release, display }) {
     };
   }
 
-  const adapter = await requestAdapter(!!display);
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference });
   if (!adapter) throw new Error("No WebGPU adapter is available for Horizon");
   const context = display ? null : canvas.getContext("webgpu");
   if (!display && !context) throw new Error("No WebGPU canvas context is available for Horizon");
@@ -76,6 +117,7 @@ export async function createGpu({ canvas, memory, release, display }) {
     return limits;
   }
   const device = await adapter.requestDevice({ requiredFeatures: features, requiredLimits: limitsOf(adapter) });
+  console.info("Horizon WebGPU", adapter.info?.vendor, display ? "copy" : "direct");
   const info = JSON.stringify({
     name: adapter.info?.description || adapter.info?.vendor || "WebGPU",
     fallback: !!adapter.info?.isFallbackAdapter,
@@ -151,34 +193,67 @@ export async function createGpu({ canvas, memory, release, display }) {
 
   // JSPI can yield the worker in the middle of a frame, expiring WebGPU's
   // canvas texture. Keep a stable render target and acquire only at present.
-  let surface;
+  let descriptor, surface, latest, repaint, requestedAt;
+  function resetRepaint() {
+    if (repaint !== undefined) cancelAnimationFrame(repaint);
+    repaint = undefined;
+    latest?.destroy();
+    latest = undefined;
+  }
   function configure({ width, height, format, viewFormats, usage }) {
+    resetRepaint();
     surface?.destroy();
     canvas.width = width;
     canvas.height = height;
     context?.configure({ device, format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
-    surface = device.createTexture({
+    descriptor = {
       label: "Horizon surface", size: [width, height], format, viewFormats,
       usage: usage | GPUTextureUsage.COPY_SRC,
-    });
+    };
+    surface = device.createTexture(descriptor);
   }
   const copy = display && copiedFrames(device, display);
-  function present() {
-    if (copy) return copy(surface);
+  function paint(texture) {
+    if (copy) return copy(texture);
     const commands = device.createCommandEncoder();
     commands.copyTextureToTexture(
-      { texture: surface }, { texture: context.getCurrentTexture() }, [surface.width, surface.height],
+      { texture }, { texture: context.getCurrentTexture() }, [texture.width, texture.height],
     );
     device.queue.submit([commands.finish()]);
+  }
+  function paintLatest() {
+    repaint = undefined;
+    paint(latest)?.catch(reportError);
+  }
+  function present(vsync = true) {
+    if (vsync) {
+      if (latest) resetRepaint();
+      return paint(surface) ?? device.queue.onSubmittedWorkDone();
+    }
+    // Chromium has a limited pool of canvas buffers. Present at most once
+    // per repaint, keeping the last complete frame available even when JSPI
+    // suspends Rust partway through drawing the next one.
+    const next = latest ?? device.createTexture(descriptor);
+    latest = surface;
+    surface = next;
+    if (repaint === undefined) {
+      requestedAt = performance.now();
+      repaint = requestAnimationFrame(paintLatest);
+    }
     return device.queue.onSubmittedWorkDone();
   }
 
-  return { horizon_gpu: {
+  // Some Chromium workers keep running the short uncapped tasks while both
+  // animation callbacks and incoming window events wait. Bound that backlog.
+  const repaintOverdue = () => repaint !== undefined && performance.now() - requestedAt > 32;
+  return { repaintOverdue, horizon_gpu: {
     info: (ptr, size) => output(ptr, size, info),
     pending: () => events.length !== 0,
     event: (ptr, size) => output(ptr, size, events.shift()),
-    pop_error: new WebAssembly.Suspending(async (ptr, size) =>
-      output(ptr, size, errorMessage(await device.popErrorScope()))),
+    read_error: new WebAssembly.Suspending(async (scope, ptr, size) => {
+      const error = await get(scope);
+      return error ? output(ptr, size, errorMessage(error)) : 0;
+    }),
     compilation_info: new WebAssembly.Suspending(async (shader, ptr, size) => {
       const { messages } = await get(shader).getCompilationInfo();
       const list = messages.map(m => [m.type, `${m.lineNum}:${m.linePos} ${m.message}`]);

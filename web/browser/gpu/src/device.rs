@@ -267,10 +267,13 @@ impl DeviceInterface for Device {
     }
     fn pop_error_scope(&self, index: u32) -> Pin<Box<dyn PopErrorScopeFuture>> {
         assert_eq!(self.scopes.fetch_sub(1, Ordering::Relaxed), index + 1);
-        let message = bridge::error_scope();
-        Box::pin(std::future::ready(
-            (!message.is_empty()).then(|| web_error(message)),
-        ))
+        // wgpu pops immediately, even for a dropped future. Only reading
+        // the result needs to suspend the worker.
+        let scope = call(0, json!(["popErrorScope"]));
+        Box::pin(async move {
+            let message = bridge::error_scope(&scope);
+            (!message.is_empty()).then(|| web_error(message))
+        })
     }
     unsafe fn start_graphics_debugger_capture(&self) {}
     unsafe fn stop_graphics_debugger_capture(&self) {}

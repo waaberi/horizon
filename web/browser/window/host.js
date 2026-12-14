@@ -3,9 +3,9 @@ import { attachKeyboard } from './keyboard.js';
 // A DOM endpoint for winit, plus the matching WASI imports in the game worker.
 // The canvas is sized by layout. WebGPU updates the backing store when Rust
 // configures its surface. Use this before transferControlToOffscreen as well.
-export function canvasSize(canvas) {
+export function canvasSize(canvas, renderScale = 1) {
   const box = canvas.getBoundingClientRect();
-  const scale = window.devicePixelRatio || 1;
+  const scale = (window.devicePixelRatio || 1) * renderScale;
   return {
     width: Math.max(1, Math.round(box.width * scale)),
     height: Math.max(1, Math.round(box.height * scale)),
@@ -32,7 +32,7 @@ function readPad(pad) {
   };
 }
 
-export function attachWindow(canvas, worker) {
+export function attachWindow(canvas, worker, renderScale = 1) {
   const abort = new AbortController();
   const on = (target, type, listener, options) =>
     target.addEventListener(type, listener, { ...options, signal: abort.signal });
@@ -45,7 +45,7 @@ export function attachWindow(canvas, worker) {
     const active = event?.type !== 'blur' && focused();
     keyboard.sync(active);
     send({
-      ...canvasSize(canvas), focused: active, hidden: document.hidden,
+      ...canvasSize(canvas, renderScale), focused: active, hidden: document.hidden,
       fullscreen: document.fullscreenElement === canvas,
     });
   };
@@ -88,7 +88,7 @@ export function attachWindow(canvas, worker) {
   });
   const pointer = (event) => {
     const box = canvas.getBoundingClientRect();
-    const { width, height } = canvasSize(canvas);
+    const { width, height } = canvasSize(canvas, renderScale);
     if (box.width && box.height) {
       input({ cursor: [(event.clientX - box.left) * width / box.width,
                        (event.clientY - box.top) * height / box.height] });
@@ -184,12 +184,13 @@ export function attachWindow(canvas, worker) {
   };
 }
 
-export function windowImports({ memory, canvas }) {
+export function windowImports({ memory, canvas, repaintOverdue }) {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const text = (p, n) => decoder.decode(new Uint8Array(memory.buffer, p >>> 0, n).slice());
   const send = message => postMessage({ horizonWindow: message });
   const events = [];
+  let yieldChannel;
   const state = { width: canvas?.width || 1, height: canvas?.height || 1, scale: 1, focused: true };
   if (canvas) {
     addEventListener('message', ({ data }) => {
@@ -212,6 +213,7 @@ export function windowImports({ memory, canvas }) {
     send({ ready: true });
   }
   return {
+    get vsync() { return state.vsync; },
     window_width: () => state.width, window_height: () => state.height,
     window_focused: () => state.focused, window_hidden: () => state.hidden,
     window_fullscreen: () => state.fullscreen, window_scale: () => state.scale,
@@ -224,11 +226,23 @@ export function windowImports({ memory, canvas }) {
     window_copy: (p, n) => send({ copy: text(p, n) }),
     window_rumble: (duration, strongMagnitude, weakMagnitude) =>
       send({ rumble: { duration, strongMagnitude, weakMagnitude } }),
-    window_frame: new WebAssembly.Suspending(async (ptr, capacity) => {
-      // Hidden tabs may stop delivering rAF. Wake to release keys and allow
-      // a pending world save or shutdown to finish in that case.
+    window_frame: new WebAssembly.Suspending(async (ptr, capacity, vsync = true) => {
+      state.vsync = Boolean(vsync || !state.focused || state.hidden);
       await new Promise(resolve => {
-        const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, 200);
+        // Yield to an overdue repaint before producing more frames for it.
+        // This leaves the user's VSync and frame cap settings alone.
+        if (!state.vsync && !repaintOverdue?.()) {
+          // Rust caps FPS and present bounds the GPU queue. Yield one task
+          // for input and device events without waiting for another repaint.
+          yieldChannel ??= new MessageChannel();
+          yieldChannel.port1.onmessage = resolve;
+          yieldChannel.port2.postMessage(null);
+          return;
+        }
+        // Hidden tabs may stop delivering rAF. Wake for saves and shutdown.
+        // In active, uncapped play check for input again within one 120 Hz
+        // interval even when the compositor itself has stopped responding.
+        const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, state.vsync ? 200 : 8);
         const frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
       });
       if (!events.length) return 0;

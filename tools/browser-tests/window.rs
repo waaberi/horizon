@@ -12,6 +12,7 @@ use winit::{
 struct Probe {
     window: Option<Window>,
     pad: bool,
+    free_frames: u8,
 }
 
 impl ApplicationHandler for Probe {
@@ -29,7 +30,16 @@ impl ApplicationHandler for Probe {
     fn window_event(&mut self, target: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let window = self.window.as_ref().unwrap();
         match event {
-            WindowEvent::RedrawRequested => println!("frame"),
+            WindowEvent::RedrawRequested => {
+                println!("frame");
+                if self.free_frames > 0 {
+                    self.free_frames -= 1;
+                    if self.free_frames == 0 {
+                        browser::set_vsync(true);
+                    }
+                    window.request_redraw();
+                }
+            }
             WindowEvent::Resized(size) => println!(
                 "size {}x{} @{}",
                 size.width,
@@ -61,6 +71,11 @@ impl ApplicationHandler for Probe {
                     KeyCode::KeyP => window.set_cursor_grab(CursorGrabMode::Locked).unwrap(),
                     KeyCode::Escape => window.set_cursor_grab(CursorGrabMode::None).unwrap(),
                     KeyCode::KeyV => println!("paste {}", browser::paste_text().unwrap()),
+                    KeyCode::KeyU => {
+                        browser::set_vsync(false);
+                        self.free_frames = 8;
+                        window.request_redraw();
+                    }
                     KeyCode::Enter => target.exit(),
                     _ => {}
                 }

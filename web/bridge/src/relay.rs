@@ -50,29 +50,43 @@ pub fn extra_sockets(players: usize) -> Arc<Semaphore> {
     Arc::new(Semaphore::new(players.clamp(PER_PLAYER - RESERVED, 128)))
 }
 
+#[derive(Default)]
+pub struct Sockets {
+    total: usize,
+    pub games: usize,
+    pub downloading: bool,
+}
+
 // Charge the shared pool for the number of sockets above the two reserved
 // per player. A ping can end before a game opened later on a borrowed slot.
 // In that case the ping's departure immediately returns the borrowed slot.
 struct Slot {
-    logout: watch::Receiver<Mutex<usize>>,
+    logout: watch::Receiver<Mutex<Sockets>>,
     pool: Arc<Semaphore>,
+    playing: bool,
 }
 
 impl Slot {
-    fn take(sockets: &watch::Sender<Mutex<usize>>, pool: &Arc<Semaphore>) -> Option<Self> {
+    fn take(sockets: &watch::Sender<Mutex<Sockets>>, pool: &Arc<Semaphore>) -> Option<Self> {
         let count = sockets.borrow();
         let mut active = count.lock().unwrap();
-        if *active >= PER_PLAYER {
+        if active.total >= PER_PLAYER {
             return None;
         }
-        if *active >= RESERVED {
+        if active.total >= RESERVED {
             pool.try_acquire().ok()?.forget();
         }
-        *active += 1;
+        active.total += 1;
         Some(Self {
             logout: sockets.subscribe(),
             pool: pool.clone(),
+            playing: false,
         })
+    }
+
+    fn enter_game(&mut self) {
+        self.logout.borrow().lock().unwrap().games += 1;
+        self.playing = true;
     }
 }
 
@@ -80,18 +94,21 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let count = self.logout.borrow();
         let mut active = count.lock().unwrap();
-        if *active > RESERVED {
+        if active.total > RESERVED {
             self.pool.add_permits(1);
         }
-        *active -= 1;
+        active.total -= 1;
+        if self.playing {
+            active.games -= 1;
+        }
     }
 }
 
 #[test]
 fn ending_an_early_ping_returns_capacity_while_the_game_stays_connected() {
     let pool = Arc::new(Semaphore::new(1));
-    let first = watch::channel(Mutex::new(0)).0;
-    let other = watch::channel(Mutex::new(0)).0;
+    let first = watch::channel(Mutex::default()).0;
+    let other = watch::channel(Mutex::default()).0;
     let ping = Slot::take(&first, &pool).unwrap();
     let _version = Slot::take(&first, &pool).unwrap();
     let _game = Slot::take(&first, &pool).unwrap();
@@ -144,9 +161,10 @@ pub async fn socket(
         .max_frame_size(MAX_CLIENT_MESSAGE)
         .max_message_size(MAX_CLIENT_MESSAGE)
         .on_upgrade(move |mut ws| async move {
+            let mut logout = slot.logout.clone();
             tokio::select! {
-                _ = slot.logout.changed() => (),
-                _ = run(&mut ws, tcp, address, resolved, &account, &app.http) => (),
+                _ = logout.changed() => (),
+                _ = run(&mut ws, tcp, address, resolved, &account, &app.http, &mut slot) => (),
             }
             let _ = timeout(Duration::from_secs(1), ws.send(Message::Close(None))).await;
         })
@@ -189,6 +207,7 @@ async fn negotiate(
     resolved: Address,
     account: &Account,
     http: &super::auth::Services,
+    slot: &mut Slot,
 ) -> Result<Option<Cfb8>> {
     let body = packet(ws, 1024).await?;
     let (id, payload) = decode(&body)?;
@@ -228,6 +247,7 @@ async fn negotiate(
     .await?;
 
     let Some(challenge) = encryption_request(ws, tcp, legacy).await? else {
+        slot.enter_game();
         return Ok(None);
     };
     // Derive the session hash here, from this TCP peer's challenge. The
@@ -250,6 +270,7 @@ async fn negotiate(
         challenge: public.encrypt(&challenge.challenge)?,
     });
     tcp.write_all(&frame::prefixed(&key.encode())).await?;
+    slot.enter_game();
     Ok(Some(Cfb8::new(&secret, &secret)))
 }
 
@@ -351,10 +372,11 @@ async fn run(
     resolved: Address,
     account: &Account,
     http: &super::auth::Services,
+    slot: &mut Slot,
 ) -> Result<()> {
     let mut encrypt = timeout(
         Duration::from_secs(25),
-        negotiate(ws, &mut tcp, address, resolved, account, http),
+        negotiate(ws, &mut tcp, address, resolved, account, http, slot),
     )
     .await??;
     let mut decrypt = encrypt.clone();

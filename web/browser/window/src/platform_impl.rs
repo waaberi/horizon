@@ -45,7 +45,7 @@ unsafe extern "C" {
     fn window_cursor_visible(visible: bool);
     fn window_cursor_icon(ptr: *const u8, len: usize);
     fn window_title(ptr: *const u8, len: usize);
-    fn window_frame(ptr: *mut u8, capacity: usize) -> usize;
+    fn window_frame(ptr: *mut u8, capacity: usize, vsync: bool) -> usize;
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -121,7 +121,8 @@ impl<T: 'static> EventLoop<T> {
         while !active.exiting() {
             // SAFETY: The host writes at most the provided capacity, while
             // this task is suspended with exclusive ownership of the buffer.
-            let n = unsafe { window_frame(buf.as_mut_ptr(), buf.len()) };
+            let n =
+                unsafe { window_frame(buf.as_mut_ptr(), buf.len(), crate::browser::VSYNC.get()) };
             emit(Event::NewEvents(StartCause::Poll), active);
             if n != 0 {
                 input.dispatch(&buf[..n], |event| emit(event, active));

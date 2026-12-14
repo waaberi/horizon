@@ -7,6 +7,9 @@ const CREATE = 1, OPEN_DIR = 2, EXCLUSIVE = 4, TRUNCATE = 8;
 const READ = 2n, WRITE = 64n, ALL_RIGHTS = (1n << 28n) - 1n;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
+export const PAGE = 65536;
+// Keep recently closed regions handy without retaining every world visited.
+const IDLE_BYTES = 16 * 1024 * 1024;
 
 export function mount({ memory, assets, stored, readFile, changed, flush, download, worldOpen }) {
   let inode = 0n, nextFd = 4, worldLocks = 0;
@@ -16,7 +19,7 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     const file = {
       name, parent, type, inode: ++inode, mtime,
       children: type === DIRECTORY ? new Map() : null,
-      bytes, size: bytes?.length ?? 0,
+      bytes, size: bytes?.length ?? 0, opens: 0,
     };
     parent?.children.set(name, file);
     return file;
@@ -41,17 +44,51 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     if (bytes) return create(parent, name, FILE, bytes, mtime);
     if (!parent.children.has(name)) create(parent, name, DIRECTORY, null, mtime);
   }
+  const index = [];
   for (const [name, bytes] of assets) {
-    const file = install(resources, name.replace(/^(?:\/resources\/|\/)/, ''), bytes, 0n);
+    const path = name.replace(/^(?:\/resources\/|\/)/, '');
+    const file = install(resources, path, bytes, 0n);
     if (bytes.read) file.read = bytes.read;
+    index.push([path, bytes.byteOffset ?? null, bytes.length]);
   }
   for (const record of stored) {
     const { path, bytes, mtime, size } = record;
     const file = install(game, path, bytes, mtime);
     if (size > bytes?.length) {
       file.size = size;
+      file.savedPath = path;
       file.read = () => readFile(record);
     }
+  }
+
+  // Only clean, closed files can lose their tail. Opening, changing, or
+  // renaming a file takes it out of the idle set before its bytes can change.
+  const idle = new Set();
+  let idleBytes = 0;
+  function pin(file) {
+    if (idle.delete(file)) idleBytes -= file.bytes.byteLength;
+  }
+  function park(file) {
+    if (!file.savedPath || file.opens || file.read || file.loading || idle.has(file)) return;
+    if (file.size <= PAGE) {
+      // A truncate can leave the previous large allocation behind.
+      if (file.bytes.byteLength > PAGE) file.bytes = file.bytes.slice(0, file.size);
+      return;
+    }
+    idle.add(file);
+    idleBytes += file.bytes.byteLength;
+    while (idleBytes > IDLE_BYTES) {
+      const oldest = idle.values().next().value;
+      pin(oldest);
+      oldest.bytes = oldest.bytes.slice(0, PAGE);
+      const record = { path: oldest.savedPath, bytes: oldest.bytes, size: oldest.size };
+      oldest.read = () => readFile(record);
+    }
+  }
+  function persisted(path, file) {
+    if (!file.parent || file.children) return;
+    file.savedPath = path;
+    park(file);
   }
 
   // Concurrent opens share one read. Resolve the path again afterwards
@@ -70,6 +107,8 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
   // An unlinked open file is still readable, but no longer has a saved name.
   function save(file, removed = false, range) {
     if (!file.parent) return;
+    pin(file);
+    file.savedPath = undefined;
     let path = file.name;
     for (let dir = file.parent; dir !== game; dir = dir.parent) {
       if (!dir.parent) return;
@@ -253,6 +292,7 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     fd_close(fd) {
       const { file, rights, worldLock } = handle(fd);
       fds.delete(fd);
+      if (file.opens && --file.opens === 0) park(file);
       if (worldLock) return flush().then(() => {
         if (--worldLocks === 0) worldOpen(false);
         return 0;
@@ -321,11 +361,13 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
         if (file.children) throw ISDIR;
         writable(file);
       }
+      pin(file);
       if (oflags & TRUNCATE) {
         resize(file, 0);
         touch(file);
       }
       const opened = nextFd++;
+      file.opens++;
       fds.set(opened, { file, flags, pos: 0, rights });
       u32(result, opened);
     },
@@ -360,7 +402,11 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
       const pending = [];
       loadTree(file, pending);
       if (pending.length) return Promise.all(pending).then(() => invoke('path_rename', [...arguments]));
-      if (old) old.parent = null;
+      if (old) {
+        pin(old);
+        old.parent = null;
+        old.savedPath = undefined;
+      }
       saveTree(file, true);
       file.parent.children.delete(file.name);
       dir.children.set(name, file);
@@ -381,5 +427,5 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
       throw error;
     }
   }
-  return invoke;
+  return { invoke, index, persisted };
 }

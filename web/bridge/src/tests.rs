@@ -77,6 +77,10 @@ impl Site {
     ) -> Self {
         let services = listen().await;
         let mut http = auth::Services::new().unwrap();
+        let pack_http = pack::client()
+            .resolve("packs.test", services.local_addr().unwrap())
+            .build()
+            .unwrap();
         http.fixture = format!("http://{}", services.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(services, fixture).await.unwrap() });
         let service_url = http.fixture.clone();
@@ -90,6 +94,7 @@ impl Site {
             servers: relay::Servers::new([format!("127.0.0.1:{port}")]).unwrap(),
             provider,
             http,
+            pack_http,
             sessions: Mutex::default(),
             capacity: 8,
             extra_sockets: relay::extra_sockets(8),
@@ -1151,4 +1156,110 @@ async fn browser_join(provider: Provider) {
         if device { 2 } else { 1 },
         "each browser's session hash must be verified by the host"
     );
+}
+
+#[tokio::test]
+async fn server_packs_require_a_connected_player_and_fetch_only_public_zip_files() {
+    use futures_util::stream;
+    let game = listen().await;
+    let files = Router::new()
+        .route("/redirect", get(async || Redirect::temporary("/pack.zip")))
+        .route("/loop", get(async || Redirect::temporary("/loop")))
+        .route(
+            "/local",
+            get(async || Redirect::temporary("http://127.0.0.1/private")),
+        )
+        .route("/other", get(async || "not a ZIP"))
+        .route(
+            "/slow",
+            get(async || {
+                axum::body::Body::from_stream(
+                    stream::iter([Ok::<_, std::io::Error>("PK\x03\x04")]).chain(stream::pending()),
+                )
+            }),
+        )
+        .route(
+            "/pack.zip",
+            get(async |headers: HeaderMap| {
+                assert_eq!(headers["x-minecraft-username"], "Alex");
+                assert_eq!(
+                    headers["x-minecraft-uuid"],
+                    format!("{:032x}", crypto::offline_uuid("Alex"))
+                );
+                assert!(
+                    headers["user-agent"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("Minecraft Java/")
+                );
+                assert!(!headers.contains_key("cookie") && !headers.contains_key("authorization"));
+                ([("set-cookie", "other=untrusted")], b"PK\x03\x04pack")
+            }),
+        );
+    let site = Site::start(
+        Provider::invites(&format!("Alex {INVITE}")).unwrap(),
+        files,
+        game.local_addr().unwrap().port(),
+    )
+    .await;
+    let cookie = site.sign_in().await;
+    let request = |url: &str| {
+        site.client
+            .post(format!("{}/pack", site.origin))
+            .header("origin", &site.origin)
+            .header("cookie", &cookie)
+            .body(url.to_owned())
+    };
+    let url = "http://packs.test/redirect";
+    assert_eq!(request(url).send().await.unwrap().status(), 403);
+    let (mut socket, _) = connect_async(site.request(&cookie, site.port))
+        .await
+        .unwrap();
+    let (mut server, _) = game.accept().await.unwrap();
+    assert_eq!(request(url).send().await.unwrap().status(), 403);
+    for packet in opening(site.port, "Alex", horizon_protocol::PROTOCOL_VERSION) {
+        socket.send(packet).await.unwrap();
+    }
+    frame_from(&mut server).await;
+    frame_from(&mut server).await;
+    let login = login::Clientbound::LoginFinished(login::LoginFinished {
+        profile: login::GameProfile {
+            uuid: crypto::offline_uuid("Alex"),
+            name: "Alex".into(),
+            properties: vec![],
+        },
+        session: 1,
+    });
+    server
+        .write_all(&frame::prefixed(&login.encode()))
+        .await
+        .unwrap();
+    socket.next().await.unwrap().unwrap();
+    let response = request(url).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(!response.headers().contains_key("set-cookie"));
+    assert_eq!(response.bytes().await.unwrap(), &b"PK\x03\x04pack"[..]);
+    for (url, status) in [
+        ("file:///tmp/pack.zip", 403),
+        ("http://user:pass@packs.test/pack.zip", 403),
+        ("http://127.0.0.1/pack.zip", 403),
+        ("http://[::ffff:127.0.0.1]/pack.zip", 403),
+        ("http://localhost/pack.zip", 502),
+        ("http://packs.test/local", 502),
+        ("http://packs.test/loop", 502),
+        ("http://packs.test/other", 502),
+    ] {
+        assert_eq!(request(url).send().await.unwrap().status(), status, "{url}");
+    }
+    let mut slow = request("http://packs.test/slow").send().await.unwrap();
+    assert_eq!(slow.chunk().await.unwrap().unwrap(), &b"PK\x03\x04"[..]);
+    assert_eq!(request(url).send().await.unwrap().status(), 429);
+    site.sign_out(&cookie).await;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), slow.bytes())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(request(url).send().await.unwrap().status(), 401);
 }

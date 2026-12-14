@@ -15,6 +15,7 @@ use std::{
 #[link(wasm_import_module = "horizon_net")]
 unsafe extern "C" {
     fn connect(host: *const u8, len: usize, port: u32, timeout: u32) -> i32;
+    fn pack_open(url: *const u8, len: usize, timeout: u32, size: *mut i32) -> i32;
     fn receive(id: i32, buf: *mut u8, len: usize, timeout: u32) -> i32;
     fn send(id: i32, buf: *const u8, len: usize) -> i32;
     fn close(id: i32);
@@ -39,6 +40,7 @@ fn millis(timeout: Duration) -> u32 {
 fn result(value: i32) -> io::Result<usize> {
     match value {
         -2 => Err(ErrorKind::TimedOut.into()),
+        status @ -599..=-400 => Err(io::Error::other(format!("HTTP {}", -status))),
         n if n < 0 => Err(ErrorKind::ConnectionRefused.into()),
         n => Ok(n as usize),
     }
@@ -52,6 +54,26 @@ pub fn open(host: &str, port: u16, timeout: Duration) -> io::Result<Arc<dyn Sock
         id,
         timeout: 0.into(),
     }))
+}
+
+/// A pack's body uses the same bounded reads and close as a socket.
+pub fn pack(url: &str, timeout: Duration) -> io::Result<(Option<u64>, Box<dyn io::Read>)> {
+    let mut size = -1;
+    let timeout = millis(timeout);
+    // SAFETY: the URL and size slot remain live until the blocking call returns.
+    let id = unsafe { pack_open(url.as_ptr(), url.len(), timeout, &mut size) };
+    result(id)?;
+    let stream = Handle {
+        id,
+        timeout: timeout.into(),
+    };
+    Ok((size.try_into().ok(), Box::new(stream)))
+}
+
+impl io::Read for Handle {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        Socket::read(self, out)
+    }
 }
 
 impl Socket for Handle {

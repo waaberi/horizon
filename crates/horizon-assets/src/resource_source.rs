@@ -261,6 +261,11 @@ fn prefix_inside(prefix: &str) -> bool {
 }
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<String>, active: &mut BTreeSet<PathBuf>) {
+    #[cfg(target_os = "wasi")]
+    if let Some(files) = horizon_core::prepared_files::bundle::list(root, dir) {
+        out.extend(files.into_iter().filter(|name| stays_inside(name)));
+        return;
+    }
     let Ok(canonical) = fs::canonicalize(dir) else {
         return;
     };
@@ -553,6 +558,10 @@ impl ResourceSource {
         match self.0.as_ref() {
             Storage::Directory(root, _) => {
                 let path = root.join(name);
+                #[cfg(target_os = "wasi")]
+                if let Some(found) = horizon_core::prepared_files::bundle::contains(&path) {
+                    return found;
+                }
                 if horizon_core::prepared_files::find(&path).is_some() {
                     horizon_core::prepared_files::read_head(&path, 0).is_ok()
                 } else {

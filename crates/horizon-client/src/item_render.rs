@@ -890,6 +890,7 @@ pub struct ItemRenderer {
     /// The enabled packs' OptiFine CIT rules and their swapped bakes; `None`
     /// without rules.
     pub cit: Option<cit::CitModels>,
+    glint_sprites: Option<glint_atlas::Sprites>,
     glint_atlas: Mutex<HashMap<String, Rect>>,
     core_gui_atlas: Mutex<HashMap<String, Rect>>,
     core_gui: std::sync::atomic::AtomicBool,
@@ -936,7 +937,10 @@ impl ItemRenderer {
     /// Prepare GUI glint after the device exists; propagate packing failures to pack rollback.
     pub fn prepare_glint_atlas(&self, maximum: u32, filtering: (i32, i32)) -> crate::Result<()> {
         let padding = glint_padding(filtering.0, filtering.1);
-        let sprites = glint_atlas::load(&self.sprites.root, 1 << padding, maximum)?;
+        let sprites = match &self.glint_sprites {
+            Some(input) => glint_atlas::pack(input, 1 << padding, maximum)?,
+            None => glint_atlas::load(&self.sprites.root, 1 << padding, maximum)?,
+        };
         *self
             .glint_atlas
             .lock()
@@ -1080,6 +1084,11 @@ impl ItemRenderer {
         let static_component_items: FxHashMap<String, StaticComponentMask> =
             models.static_component_item_masks().into_iter().collect();
         Ok(Self {
+            // Browser file operations each round-trip to a worker. Read item
+            // dimensions on the resource loader while the menu can still draw.
+            // Only packing needs the device limit and current filtering mode.
+            glint_sprites: (cfg!(target_os = "wasi") && drawn)
+                .then(|| glint_atlas::read(root.source())),
             glint_atlas: Mutex::default(),
             core_gui_atlas: Mutex::default(),
             core_gui: Default::default(),

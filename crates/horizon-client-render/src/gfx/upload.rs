@@ -360,7 +360,7 @@ pub(crate) fn create_texture_with_data(
     desc: &wgpu::TextureDescriptor<'_>,
     data: &[u8],
 ) -> wgpu::Texture {
-    create_banded(device, queue, desc, data, BAND)
+    create_banded(device, queue, desc, data, BAND, cfg!(target_os = "wasi"))
 }
 
 fn create_banded(
@@ -369,10 +369,20 @@ fn create_banded(
     desc: &wgpu::TextureDescriptor<'_>,
     data: &[u8],
     band: usize,
+    batch_layers: bool,
 ) -> wgpu::Texture {
     use wgpu::util::DeviceExt as _;
     let block = desc.format.block_copy_size(None).unwrap_or(0) as usize;
-    if data.len() <= band
+    // Each browser write crosses the WASM boundary. Gather the same mip
+    // from as many small sprite layers as fit in one staging band.
+    let layers = desc.array_layer_count();
+    let stride = data.len() / layers.max(1) as usize;
+    let batch = if batch_layers && stride != 0 {
+        (band / stride).min(layers as usize).max(1)
+    } else {
+        1
+    };
+    if (data.len() <= band && batch == 1)
         || block == 0
         || desc.format.block_dimensions() != (1, 1)
         || desc.dimension != wgpu::TextureDimension::D2
@@ -388,8 +398,9 @@ fn create_banded(
     desc.usage |= wgpu::TextureUsages::COPY_DST;
     let texture = device.create_texture(&desc);
     let (mut offset, mut staged, mut previous) = (0, 0, None);
-    // The order `create_texture_with_data` reads `LayerMajor` data in.
-    for layer in 0..desc.array_layer_count() {
+    let mut packed = Vec::new();
+    for layer in (0..layers).step_by(batch) {
+        let count = batch.min((layers - layer) as usize);
         for mip in 0..desc.mip_level_count {
             let Some(size) = desc.mip_level_size(mip) else {
                 continue;
@@ -400,8 +411,22 @@ fn create_banded(
             while y < size.height {
                 let rows = rows_per_band.min(size.height - y);
                 let bytes = row * rows as usize;
-                let Some(texels) = data.get(offset..offset + bytes) else {
-                    return texture;
+                let texels = if count == 1 {
+                    let Some(texels) = data.get(offset..offset + bytes) else {
+                        return texture;
+                    };
+                    texels
+                } else {
+                    packed.clear();
+                    packed.reserve(bytes * count);
+                    for i in 0..count {
+                        let at = offset + i * stride;
+                        let Some(part) = data.get(at..at + bytes) else {
+                            return texture;
+                        };
+                        packed.extend_from_slice(part);
+                    }
+                    &packed
                 };
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
@@ -419,10 +444,10 @@ fn create_banded(
                     wgpu::Extent3d {
                         width: size.width,
                         height: rows,
-                        depth_or_array_layers: 1,
+                        depth_or_array_layers: count as u32,
                     },
                 );
-                (offset, staged, y) = (offset + bytes, staged + bytes, y + rows);
+                (offset, staged, y) = (offset + bytes, staged + bytes * count, y + rows);
                 if staged >= band {
                     let index = queue.submit([]);
                     if let Some(earlier) = previous.replace(index) {
@@ -435,6 +460,7 @@ fn create_banded(
                 }
             }
         }
+        offset += (count - 1) * stride;
     }
     texture
 }
@@ -449,15 +475,16 @@ mod tests {
         pollster::block_on(adapter.request_device(&Default::default())).ok()
     }
 
-    /// Every mip level of one layer, read back as tightly packed RGBA8.
+    /// Every mip level of every layer, read back as tightly packed RGBA8.
     fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
         let mut out = Vec::new();
+        let layers = texture.depth_or_array_layers();
         for level in 0..texture.mip_level_count() {
             let edge = texture.width() >> level;
             let padded = (edge * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
-                size: u64::from(padded * edge),
+                size: u64::from(padded * edge * layers),
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -466,7 +493,7 @@ mod tests {
                 wgpu::TexelCopyTextureInfo {
                     texture,
                     mip_level: level,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: 1 },
+                    origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::TexelCopyBufferInfo {
@@ -480,7 +507,7 @@ mod tests {
                 wgpu::Extent3d {
                     width: edge,
                     height: edge,
-                    depth_or_array_layers: 1,
+                    depth_or_array_layers: layers,
                 },
             );
             queue.submit([encoder.finish()]);
@@ -688,7 +715,8 @@ mod tests {
             eprintln!("no GPU adapter: skipped");
             return;
         };
-        for (edge, mips) in [(64, 1), (16, 5)] {
+        // Three rows at a time, then two layers and a final partial batch.
+        for (edge, mips, batch) in [(64, 1, false), (16, 5, false), (16, 5, true)] {
             let desc = wgpu::TextureDescriptor {
                 label: None,
                 size: wgpu::Extent3d {
@@ -708,8 +736,8 @@ mod tests {
                 .sum::<u32>()
                 * 3;
             let data: Vec<u8> = (0..len).map(|i| (i * 7 + i / 251) as u8).collect();
-            // Three rows of the largest level a band: many submissions, each waited for.
-            let banded = create_banded(&device, &queue, &desc, &data, 3 * edge as usize * 4);
+            let band = if batch { 3072 } else { 3 * edge as usize * 4 };
+            let banded = create_banded(&device, &queue, &desc, &data, band, batch);
             let whole = wgpu::util::DeviceExt::create_texture_with_data(
                 &device,
                 &queue,

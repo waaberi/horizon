@@ -89,6 +89,15 @@ impl Loading {
     /// the title is on the screen holds the title back by that build. Wait for
     /// one title frame first, unless a world is waiting to open.
     pub(super) fn ready_for_handoff(&self) -> bool {
+        // Publishing the initial models joins this worker even for a direct
+        // world launch. Keep the browser drawing until that join can return.
+        #[cfg(target_os = "wasi")]
+        if let Some(Ok(loaded)) = &self.loaded
+            && let Some(rest) = &loaded.rest_loader
+            && matches!(rest.ready(), Ok(false))
+        {
+            return false;
+        }
         self.title_drawn
             || self.menu.pending.is_some()
             || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
@@ -134,6 +143,13 @@ impl Loading {
             horizon_threads::system_menu::suppress(hwnd);
         }
         drop(window_step);
+        // The browser already animates its loading page until the first
+        // present. Build the renderer once the menu atlas arrives in set_ui,
+        // instead of building a temporary renderer for a single boot frame.
+        if cfg!(target_os = "wasi") {
+            self.window = Some(window);
+            return;
+        }
         // The renderer takes seconds to build and winit's window sits white
         // until the first frame presents, so paint the boot screen on it and
         // keep repainting it as the console's lines arrive; the wgpu frames
@@ -224,6 +240,7 @@ impl Loading {
         self.gui = Some(gui);
         self.title_drawn = false;
         horizon_client::ui_theme::reset_atlas();
+        #[cfg(not(target_os = "wasi"))]
         self.apply_menu_settings();
         let Some(window) = self.window.clone() else {
             return;
@@ -246,8 +263,12 @@ impl Loading {
         ) {
             Ok(r) => {
                 self.renderer = Some(r);
-                // The GPU holds the atlas now: keep its copy compressed until the world
-                // renderer reads it at the handoff, as the game does after its first frame.
+                #[cfg(target_os = "wasi")]
+                self.apply_menu_settings();
+                // The web handoff keeps the GPU texture. Avoid waiting on
+                // compression or unpacking these pixels during that handoff.
+                // The game's first frame packs them on every platform.
+                #[cfg(not(target_os = "wasi"))]
                 if let Some(gui) = &mut self.gui {
                     gui.atlas.pack_pixels();
                 }
@@ -346,11 +367,15 @@ impl Loading {
         let gui = self.gui.take().ok_or("missing menu bundle")?;
         let window = self.window.clone().ok_or("window closed")?;
         // Keep the loader's device and swap in the real textures in one step. The loading
-        // screen draws no frame after this: its atlas texture is freed before the world
-        // renderer uploads its own, so a phone never holds both (#15608).
+        // screen draws no frame after this. Transfer the atlas on the web and free it
+        // before a replacement upload elsewhere, so a phone never holds both (#15608).
         let mut previous = self.renderer.take();
         if let Some(renderer) = &mut previous {
             renderer.release_surface();
+            #[cfg(target_os = "wasi")]
+            if let Some(prepared) = &mut loaded.renderer_cpu {
+                prepared.take_loading_atlas(renderer);
+            }
             if let Some(atlas) = &renderer.hud.atlas_texture {
                 atlas.destroy();
             }
@@ -387,6 +412,8 @@ impl Loading {
         // Audio is created on the main thread, after the core is ready.
         let audio = if !options.execution_role.is_client() {
             Audio::silent(&loaded.pack.source)
+        } else if let Some(sounds) = loaded.sounds {
+            Audio::with_sounds(&loaded.pack.source, &self.settings.sound_device, sounds)
         } else {
             Audio::with_device(&loaded.pack.source, &self.settings.sound_device)
         };

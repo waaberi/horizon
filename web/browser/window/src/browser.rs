@@ -2,7 +2,7 @@
 //! handles these events. Authentication, simulation and saves do not use them.
 use crate::keyboard::KeyCode;
 use serde::Deserialize;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::fd::{AsRawFd, RawFd};
 
 #[derive(Clone, Deserialize)]
@@ -19,6 +19,12 @@ pub struct Gamepad {
 thread_local! {
     static PAD: RefCell<Option<Gamepad>> = const { RefCell::new(None) };
     static PASTE: RefCell<Option<String>> = const { RefCell::new(None) };
+    pub(crate) static VSYNC: Cell<bool> = const { Cell::new(true) };
+}
+
+/// The worker still yields for input when it is not waiting for repaint.
+pub fn set_vsync(enabled: bool) {
+    VSYNC.set(enabled);
 }
 
 pub(crate) fn set_gamepad(pad: Option<Gamepad>) {

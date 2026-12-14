@@ -37,6 +37,11 @@ pub fn instance() -> g::Instance {
     g::Instance::from_custom(Host)
 }
 
+/// Limits of the device the worker acquired before starting the game.
+pub fn limits() -> &'static g::Limits {
+    &capabilities().limits
+}
+
 #[derive(Debug)]
 struct Host;
 

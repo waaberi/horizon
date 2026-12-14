@@ -6,8 +6,62 @@ const MAX_BUFFER = 16 * 1024 * 1024;
 export function network(memory) {
   const sockets = new Map();
   let next = 0;
+  const text = (ptr, length) =>
+    new TextDecoder().decode(new Uint8Array(memory.buffer, ptr >>> 0, length).slice());
+
+  // Read the pack only as the Rust download queue asks for it. Don't retain
+  // another full ZIP in the browser, or a WASM view across memory growth.
+  async function pack(ptr, length, timeout, sizePtr) {
+    const abort = new AbortController();
+    async function timed(read) {
+      const timer = setTimeout(() => abort.abort(TIMED_OUT), timeout);
+      try {
+        return await read();
+      } catch (error) {
+        if (abort.signal.reason === TIMED_OUT) return null;
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const reply = await timed(() => fetch('/pack', {
+      method: 'POST', body: text(ptr, length), redirect: 'error', signal: abort.signal,
+    }));
+    if (!reply) return TIMED_OUT;
+    if (!reply.ok || !reply.body) {
+      abort.abort();
+      // Negative HTTP status codes stay distinct from transport errors.
+      return reply.status >= 400 ? -reply.status : FAILED;
+    }
+    const size = reply.headers.get('content-length');
+    new DataView(memory.buffer).setInt32(sizePtr >>> 0, size === null ? -1 : Number(size), true);
+    const id = ++next, reader = reply.body.getReader();
+    let chunk;
+    sockets.set(id, {
+      async receive(dest, len) {
+        if (!len) return 0;
+        if (!chunk?.length) {
+          const part = await timed(() => reader.read());
+          if (!part) return TIMED_OUT;
+          if (part.done) return 0;
+          chunk = part.value;
+        }
+        const count = Math.min(chunk.length, len);
+        new Uint8Array(memory.buffer, dest >>> 0, count).set(chunk.subarray(0, count));
+        chunk = chunk.subarray(count);
+        return count;
+      },
+      close() {
+        sockets.delete(id);
+        abort.abort();
+        return 0;
+      },
+    });
+    return id;
+  }
+
   function connect(ptr, length, port, timeout) {
-    const host = new TextDecoder().decode(new Uint8Array(memory.buffer, ptr >>> 0, length).slice());
+    const host = text(ptr, length);
     const url = new URL('/socket', location.origin);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     url.search = new URLSearchParams({ host, port });
@@ -84,6 +138,7 @@ export function network(memory) {
   }
   return (op, ...args) => {
     if (op === 'connect') return connect(...args);
+    if (op === 'pack_open') return pack(...args);
     const socket = sockets.get(args.shift());
     if (!socket) return op === 'close' ? 0 : FAILED;
     return socket[op](...args);

@@ -48,6 +48,15 @@ server accepts the account or game version. **Quit Game** returns to the
 launcher. **Sign out** disconnects the game and forgets the saved sign-in.
 **Play offline** starts a singleplayer session without an account.
 
+### Server resource packs
+
+When you accept a server pack, the client checks its download cache first.
+The multiplayer bridge fetches missing ZIP files from public HTTP or HTTPS
+addresses, including redirects. The pack host receives the normal Minecraft
+version, username and UUID headers. Private and loopback pack URLs are
+blocked, even for a game server on the allowlist. The client checks the
+server's SHA-1 when provided and applies the usual 250 MiB download limit.
+
 ### Enable multiplayer on the same site
 
 Build the [browser client](#build-from-source) once. If you already have
@@ -191,7 +200,7 @@ exact path before the query string.
 | Browser path | Destination | Cache policy |
 | --- | --- | --- |
 | `/` | Static `launcher.html` for multiplayer or `index.html` for singleplayer only | Revalidate |
-| `/session`, `/login`, `/device`, `/callback`, `/logout` | Bridge on `127.0.0.1:3001` | Bypass |
+| `/session`, `/login`, `/device`, `/callback`, `/logout`, `/pack` | Bridge on `127.0.0.1:3001` | Bypass |
 | `/socket` | Bridge with WebSocket upgrade and original query | Bypass |
 | All other paths | Private static build, including launcher scripts and game files | Revalidate except hashed media |
 
@@ -201,7 +210,10 @@ outside that directory. Only the bridge needs account configuration.
 Set its `HORIZON_BROWSER_ORIGIN` to the exact external origin
 (e.g. `https://game.example.org`). Preserve the browser's Host, Origin,
 cookies, query strings, redirects and all Set-Cookie headers for bridge
-requests. Exclude callback queries and cookies from logs. Route each
+requests. Exclude callback queries, cookies and POST bodies from logs.
+An active game session can request one ZIP at a time through `/pack`.
+The client supplies the URL, which may include a signed download link.
+Apply any additional outbound traffic restrictions at the bridge. Route each
 browser to the same instance throughout sign-in and play. Separate
 instances do not coordinate account renewal or sign-out.
 
@@ -237,6 +249,11 @@ Files under `/media/` have content hashes in their names and can use
 available to running games when replacing a build. Multiplayer fetches
 these sound groups and translations on demand. Singleplayer loads them
 before the host can be stopped.
+
+The browser shares the downloaded `resources.bin` across the game workers.
+The client indexes the read-only mount once, so looking up a bundled texture
+or model does not require a round trip to the filesystem worker. That worker
+still handles deferred media, downloaded server packs and saved worlds.
 
 ## Fullscreen and shortcuts
 
@@ -300,7 +317,9 @@ python3 tools/browser.py
 ```
 
 The default command builds and serves. For playing or measuring performance,
-use `python3 tools/browser.py --release`. Use `build` to only build, `install`
+use `python3 tools/browser.py --release`. Release builds enable WebAssembly
+SIMD and thin link-time optimization, which takes longer to compile.
+Use `build` to only build, `install`
 to refresh the web scripts after a JavaScript or CSS edit, or `pack` to
 refresh only the resources. Use `--resources PATH` to point at a different
 prepared directory and `--port NUMBER` to change the port. To update an
@@ -333,11 +352,30 @@ settings of your regular browser.
 chromium-browser --enable-features=Vulkan --user-data-dir="$PWD/.local/browser-profile" http://localhost:3000/
 ```
 
-On Linux, the default display path sends the finished WebGPU frame to a
-2D canvas. This avoids graphics device resets when the browser compositor
-and the game use different GPUs. On other systems the worker presents to
-the WebGPU canvas directly. Use `?display=direct` or `?display=copy` to
-test either path. Both paths render the entire world with WebGPU.
+### Frame rate and display
+
+Horizon prefers direct WebGPU presentation on the high-performance adapter.
+On Linux it tests a canvas before loading the game. If neither GPU preference
+produces the expected pixel, Horizon copies finished frames into a 2D canvas.
+This works around device resets and black output on some multi-GPU systems.
+Look for `Horizon WebGPU` in the browser console to check the rendering GPU
+and whether the game chose `direct` or `copy`. A dedicated GPU can still need
+the copy path when another GPU drives the display.
+Use `?display=copy` to force that fallback or `?display=direct` to skip the test.
+
+With **VSync** on, Horizon waits for browser repaints. To render faster than
+the display refresh rate, open **Options → Video Settings → General**.
+Under **Display**, turn **VSync** off and set **Max Framerate** to
+**Unlimited**. Leave **Advanced → Present Mode** on **Auto**. During focused
+play, Horizon can render between repaints and send the latest complete frame
+to the browser on each repaint. The FPS overlay counts rendered frames.
+The browser and monitor determine how many reach the screen. Higher render
+rates can increase power use.
+
+For less GPU work and smaller frame copies, add `?scale=0.75` to the game
+URL (or `&scale=0.75` after other options). This scales the entire canvas,
+including menus and screenshots, to 75% of its normal width and height.
+Values from 0.5 through 1 are supported. The default is 1.
 
 Singleplayer uses the existing developer launch path. It needs no
 launcher session, native server, remote API, Microsoft sign-in or Java runtime
@@ -365,8 +403,13 @@ position and a downloaded screenshot. Pass `--copy` or `--direct` to test
 that display path explicitly.
 
 The component probes in `tools/browser-tests/` check the filesystem, GPU,
-audio and input bridges independently. Run `node tools/browser-tests/keyboard.mjs`
-to check shortcut routing without building the game.
+audio and input bridges independently. The keyboard probe needs no Rust build.
+
+```sh
+node tools/browser-tests/window.mjs
+node tools/browser-tests/gpu.mjs --hardware
+node tools/browser-tests/keyboard.mjs
+```
 
 To test multiplayer on Linux, build the bridge in debug mode and use a
 native `target/debug/horizon-client` or set `HORIZON_TEST_CLIENT` to its absolute

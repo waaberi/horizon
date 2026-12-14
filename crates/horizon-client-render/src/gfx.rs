@@ -2721,6 +2721,9 @@ pub(in crate::gfx) fn terrain_group(
 /// construction so the temporary mip chains are released after GPU upload.
 pub struct PreparedTextures {
     sprites: Vec<(Vec<u8>, u32)>,
+    /// Filled on the window thread only when the menu and game share the
+    /// same UI resources and GPU device.
+    loading_atlas: Option<wgpu::Texture>,
     /// The sprite layers per array `sprites` is cut by.
     split: u32,
     /// Per block-sprite layer: whether any texel has alpha > 252.
@@ -2806,11 +2809,19 @@ impl PreparedTextures {
             .collect();
         Self {
             sprites,
+            loading_atlas: None,
             split,
             sprite_has_opaque_alpha,
             forcefield: mip_chain(forcefield.0, forcefield.1, &[], 0, 1),
             pbr: None,
         }
+    }
+
+    /// Move the menu's existing atlas into this device's first world renderer.
+    /// A pack reload always uploads its own pixels.
+    #[cfg(target_os = "wasi")]
+    pub fn take_loading_atlas(&mut self, renderer: &mut Renderer) {
+        self.loading_atlas = renderer.hud.atlas_texture.take();
     }
 
     /// With the resource packs' LabPBR `normals` and `specular` maps (`layers` layers of
@@ -4060,28 +4071,30 @@ impl Renderer {
             )
             .into());
         }
-        let atlas = upload::create_texture_with_data(
-            &device,
-            &queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Shared atlas"),
-                size: wgpu::Extent3d {
-                    width: atlas_width,
-                    height: atlas_height,
-                    depth_or_array_layers: 1,
+        let atlas = prepared.loading_atlas.unwrap_or_else(|| {
+            upload::create_texture_with_data(
+                &device,
+                &queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("Shared atlas"),
+                    size: wgpu::Extent3d {
+                        width: atlas_width,
+                        height: atlas_height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    // COPY_SRC: a shader pack's weather copies the rain and snow sprites out.
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_DST
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                // COPY_SRC: a shader pack's weather copies the rain and snow sprites out.
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            },
-            atlas_pixels,
-        );
+                atlas_pixels,
+            )
+        });
         let atlas_view = atlas.create_view(&Default::default());
         // vanilla's `GlintSampler`: enchanted_glint_item as its own texture,
         // repeated per pixel (`clamp: false`), linear without mipmaps
@@ -6090,6 +6103,10 @@ impl Renderer {
             P::Mailbox => Some(PresentMode::Mailbox),
             P::Immediate => Some(PresentMode::Immediate),
         };
+        // WebGPU always composites at refresh. The browser's event loop controls
+        // whether producing a new frame also waits for that refresh.
+        #[cfg(target_os = "wasi")]
+        winit::browser::set_vsync(vsync || setting == Some(PresentMode::Fifo));
         let mode = match chosen_present_mode(&supported, vsync, setting) {
             Some(PresentMode::Mailbox) => wgpu::PresentMode::Mailbox,
             Some(PresentMode::Immediate) => wgpu::PresentMode::Immediate,
@@ -14711,6 +14728,9 @@ impl Renderer {
                 let size = [self.config.width, self.config.height];
                 Some(copy_frame(&self.device, &mut encoder, &texture, size))
             });
+        // Native can hand the encoder to another thread. WebGPU finishes
+        // here, so one pair of scopes covers recording and finishing.
+        #[cfg(not(target_os = "wasi"))]
         if let Some(backstop) = backstop {
             let (memory, validation) = backstop.errors();
             if frame_targets::frame_lost(memory, validation) {
@@ -14741,7 +14761,8 @@ impl Renderer {
         if self.screenshot_result.is_none() {
             self.screenshot_result = self.screenshot_readbacks.poll();
         }
-        let (encoder, surface_frame, after) = if !exporting
+        let (encoder, surface_frame, after) = if !cfg!(target_os = "wasi")
+            && !exporting
             && readback.is_none()
             && !self.cube.has_drawn()
             && frame.pack.frame_timing.is_none()
@@ -14803,6 +14824,9 @@ impl Renderer {
         };
         // Finishing the commands can run out of memory too (#13624); a screenshot's frame has
         // its own scopes (`checks`) still open.
+        #[cfg(target_os = "wasi")]
+        let finishing = backstop;
+        #[cfg(not(target_os = "wasi"))]
         let finishing = checks.is_none().then(|| GpuChecks::push(&self.device));
         let commands = crate::spans::time("encode", || encoder.finish());
         if let Some(finishing) = finishing {
@@ -15308,9 +15332,11 @@ impl GpuChecks {
     }
     /// The out-of-memory scope's error and the validation scope's.
     fn errors(self) -> (Option<wgpu::Error>, Option<wgpu::Error>) {
-        let validation = pollster::block_on(self.validation.pop());
-        let memory = pollster::block_on(self.memory.pop());
-        (memory, validation)
+        // Issue both pops in stack order before waiting. The browser can
+        // resolve both requests in the same GPU process round trip.
+        let validation = self.validation.pop();
+        let memory = self.memory.pop();
+        (pollster::block_on(memory), pollster::block_on(validation))
     }
 }
 /// How many times the window's size a scaled screenshot is: the Resolution Scale

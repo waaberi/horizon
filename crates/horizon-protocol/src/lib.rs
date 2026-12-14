@@ -29,6 +29,7 @@ pub mod registry;
 pub use public_ip::is_public;
 mod resolver;
 pub use resolver::server_redirect;
+pub mod resource_pack;
 pub mod rsa;
 pub mod secure_chat;
 pub mod server_status;

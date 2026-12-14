@@ -29,13 +29,22 @@ try {
     ['/guest.wasm', ['application/wasm', readFileSync(guest)]],
     ['/guest.js', ['text/javascript', `
       import { createWasi, WasiExit } from '/wasi/index.js';
-      self.onmessage = async ({ data: { memory, port, module, args, env, thread } }) => {
+      self.onmessage = async ({ data: { memory, port, pack, module, args, env, thread } }) => {
         try {
           const spawn = arg => {
             postMessage({ spawn: arg });
             return 2;
           };
-          const imports = createWasi({ memory, port, args, env, spawn });
+          const imports = createWasi({ memory, port, pack, args, env, spawn });
+          if (args[1] === 'rename') {
+            // Change only the timestamp before the region's tail has been read.
+            // The retry must preserve the pages that rename and resume will use.
+            const wasi = imports.wasi_snapshot_preview1;
+            const name = new TextEncoder().encode('game/saves/Overworld ☁/region.mca');
+            new Uint8Array(memory.buffer).set(name);
+            if (wasi.path_filestat_set_times(3, 0, 0, name.length, 0n, 1n, 4) ||
+                wasi.fd_sync(3) !== 29 || wasi.fd_sync(3)) throw Error('Expected one failed sync and a retry');
+          }
           const instance = await WebAssembly.instantiate(module, { env: { memory }, ...imports });
           if (thread !== undefined) instance.exports.wasi_thread_start(2, thread);
           else instance.exports._start();
@@ -47,6 +56,16 @@ try {
     `]],
   ]);
   await withBrowser(files, async page => {
+    await page.context().route('**/pack', route => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.abort();
+      const url = request.postData();
+      if (url === 'https://packs.test/timeout') return;
+      const failure = /^https:\/\/packs\.test\/(401|413|429|502)$/.exec(url);
+      if (failure) return route.fulfill({ status: Number(failure[1]), body: '' });
+      if (url !== 'https://packs.test/game.zip') return route.abort();
+      return route.fulfill({ contentType: 'application/zip', body: 'PK\x03\x04test' });
+    });
     const tracks = [];
     page.on('request', request => {
       if (request.url().includes('/media/')) tracks.push(new URL(request.url()).pathname);
@@ -60,12 +79,16 @@ try {
       const { startFileSystem } = await import('/wasi/index.js');
       const module = await WebAssembly.compileStreaming(fetch('/guest.wasm'));
       const memory = new WebAssembly.Memory({ initial: 64, maximum: 65536, shared: true });
-      const downloads = [];
+      const downloads = [], errors = [];
       const options = { memory, multiplayer: mode === 'create', database: 'wasi-fixture',
-        onDownload: file => downloads.push(file) };
+        onDownload: file => downloads.push(file), onError: error => errors.push(error) };
       const fs = await startFileSystem(options);
       const workers = [];
       try {
+        const entries = JSON.parse(new TextDecoder().decode(fs.index));
+        const [, offset, size] = entries.find(([path]) => path === 'test');
+        const [, deferred] = entries.find(([path]) => path === 'unused.ogg');
+        if (offset !== 3 || size !== 5 || deferred !== null) throw Error('Wrong packed or deferred asset');
         const second = await startFileSystem(options).catch(error => {
           if (!error.message.includes('already open')) throw error;
         });
@@ -86,7 +109,7 @@ try {
                 resolve();
               }
             };
-            worker.postMessage({ module, memory, port, args: ['fixture', mode], env, thread }, [port]);
+            worker.postMessage({ module, memory, port, pack: fs.pack, args: ['fixture', mode], env, thread }, [port]);
           };
           start();
         });
@@ -103,6 +126,8 @@ try {
         // The first page goes away without an explicit flush, like a reload.
         if (mode !== 'create') await fs.close();
       }
+      if (mode === 'rename' && errors[0]?.message.includes('IndexedDB transaction aborted')) errors.shift();
+      if (errors.length) throw errors[0];
     }, { mode, large: process.argv.includes('--large') });
     // A truncated download must fail before the client starts and leave the
     // save database available for a retry with the complete pack.
@@ -113,7 +138,21 @@ try {
     tracks.length = 0;
     files.set(`/media/${unused}.bin`, ['application/octet-stream', 'more']);
     await page.reload();
+    // Abort one real IndexedDB transaction after its writes have been queued.
+    const worker = files.get('/wasi/worker.js');
+    files.set('/wasi/worker.js', [worker[0], `
+      const transaction = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = transaction.apply(this, args);
+        if (tx.mode === 'readwrite') {
+          IDBDatabase.prototype.transaction = transaction;
+          queueMicrotask(() => tx.abort());
+        }
+        return tx;
+      };
+    ` + worker[1]]);
     await run('rename');
+    files.set('/wasi/worker.js', worker);
     assert.deepEqual(tracks.sort(), [`/media/${music}.bin`, `/media/${unused}.bin`, `/media/${retry}.bin`]);
     await page.reload();
     await run('resume');
