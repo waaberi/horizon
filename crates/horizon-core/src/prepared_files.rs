@@ -669,7 +669,7 @@ mod tests {
             root.clone(),
             br#"[
                 ["assets/minecraft/sounds/ambient/cave1.ogg",null,4],
-                ["data/test/recipes/a.json",3,2],
+                ["data/test/recipes/\u0061.json",3,2],
                 ["assets/minecraft/lang/fr_ca.json",null,4],
                 ["assets/minecraft/sounds.json",0,3],
                 ["assets/empty",5,0],

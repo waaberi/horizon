@@ -8,13 +8,15 @@ static BUNDLE: OnceLock<Arc<PreparedFiles>> = OnceLock::new();
 /// Install the browser's immutable mount. The file worker supplies the names
 /// it mounted, offsets (null for on-demand media), and lengths in bytes.
 pub fn install(root: PathBuf, index: &[u8], copy: fn(usize, &mut [u8])) {
-    let mut files: Vec<(String, Option<u32>, u32)> =
+    #[derive(serde::Deserialize)]
+    struct Asset<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>, Option<u32>, u32);
+    let mut files: Vec<Asset<'_>> =
         serde_json::from_slice(index).expect("valid browser resource index");
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let mut names = String::new();
+    let mut names = String::with_capacity(files.iter().map(|f| f.0.len()).sum());
     let entries = files
         .into_iter()
-        .map(|(name, offset, len)| {
+        .map(|Asset(name, offset, len)| {
             let start = names.len();
             names.push_str(&name);
             Entry {
