@@ -207,16 +207,21 @@ pub fn backup(saves: &Path, folder: &str) -> crate::Result<(PathBuf, u64)> {
     let result: crate::Result<u64> = (|| {
         let mut zip = zip::ZipWriter::new(file);
         write_tree(&mut zip, &world, &world, folder)?;
-        Ok(zip.finish()?.metadata()?.len())
-    })();
-    match result {
-        Ok(bytes) => {
-            #[cfg(target_os = "wasi")]
+        let file = zip.finish()?;
+        let bytes = file.metadata()?.len();
+        #[cfg(target_os = "wasi")]
+        {
+            // Keep the ZIP resident through download and offer it even if
+            // the browser lacks space to persist its local copy.
             if let Err(error) = horizon_threads::wasi_files::download(&path) {
                 log::warn!("Couldn't download world backup: {error}");
             }
-            Ok((path, bytes))
+            file.sync_all()?;
         }
+        Ok(bytes)
+    })();
+    match result {
+        Ok(bytes) => Ok((path, bytes)),
         Err(e) => {
             let _ = fs::remove_file(path);
             Err(e)

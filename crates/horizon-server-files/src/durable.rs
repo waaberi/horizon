@@ -6,27 +6,30 @@
 //! `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` on
 //! Windows — which returns only once the rename metadata is flushed, and is
 //! made again while another handle holds the file for a moment — or
-//! `rename` plus an `fsync` of the directory on Unix. Every API failure is
-//! an error; nothing silently falls back to a weaker write.
+//! `rename` plus an `fsync` of the directory on Unix. The browser commits
+//! the bytes and rename together in IndexedDB.
 //!
 //! The pattern is the server's write-ahead transaction
 //! (`horizon-server/src/prune/transaction.rs`); this crate carries it
 //! because it is the one place both the client and the server depend on
 //! that does not forbid `unsafe`, which the direct Windows call needs.
 
+// The launcher's standalone Windows tests include this file without horizon-core.
+#[cfg(target_os = "wasi")]
+use horizon_core::process_id;
+#[cfg(not(target_os = "wasi"))]
+use std::process::id as process_id;
 use std::{
     fs, io,
     path::{Path, PathBuf},
 };
 
-/// The directory of `path` synced, so a rename into it is on the disk
-/// (POSIX; Windows has no directory handle to sync, and its write-through
-/// move is journaled by NTFS).
-fn sync_dir(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    fs::File::open(path)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = path;
+/// Sync the folder containing `path` after a rename or removal. The browser
+/// waits for IndexedDB here. Windows has no directory handle to sync.
+pub fn sync_folder(path: &Path) -> io::Result<()> {
+    if cfg!(any(unix, target_os = "wasi")) {
+        fs::File::open(parent_dir(path))?.sync_all()?;
+    }
     Ok(())
 }
 
@@ -68,7 +71,7 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     }
     #[cfg(not(windows))]
     fs::rename(from, to)?;
-    sync_dir(parent_dir(to))
+    sync_folder(to)
 }
 
 /// How long [`retry_busy`] waits before each new try, in milliseconds: about 2 s in all.
@@ -138,21 +141,22 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (temporary, mut file) = create_sibling(path, NEW, old.is_some())?;
     let written = (|| {
         file.write_all(bytes)?;
-        if let Some(old) = &old {
-            keep_owner(&file, old, path)?;
-            // The file keeps the permissions it had, as an in-place write would.
-            file.set_permissions(old.permissions())?;
+        // The browser has no permissions to copy. Keep the temporary open
+        // so its close cannot flush it before the rename's transaction.
+        if !cfg!(target_os = "wasi") {
+            if let Some(old) = &old {
+                keep_owner(&file, old, path)?;
+                file.set_permissions(old.permissions())?;
+            }
+            file.sync_all()?;
+            drop(file);
         }
-        file.sync_all()
+        replace(&temporary, path)
     })();
-    drop(file);
-    match written.and_then(|()| replace(&temporary, path)) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = fs::remove_file(&temporary);
-            Err(error)
-        }
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
     }
+    written
 }
 
 /// The suffixes of [`write`]'s temporary file and of [`write_in_place`]'s complete copy.
@@ -178,7 +182,7 @@ fn create_sibling(path: &Path, kind: &str, private: bool) -> io::Result<(PathBuf
     loop {
         let sibling = path.with_file_name(format!(
             ".{name}.{}.{}.{kind}",
-            horizon_core::process_id(),
+            process_id(),
             ATTEMPTS.fetch_add(1, Ordering::Relaxed)
         ));
         match options.open(&sibling) {
@@ -317,7 +321,7 @@ fn stage_copy(path: &Path, bytes: &[u8], older: Vec<PathBuf>) -> io::Result<Opti
     let staged = kept
         .write_all(bytes)
         .and_then(|()| kept.sync_all())
-        .and_then(|()| sync_dir(parent_dir(path)))
+        .and_then(|()| sync_folder(path))
         .and_then(|()| older.iter().try_for_each(|older| remove(older)));
     drop(kept);
     match staged {
@@ -524,7 +528,7 @@ fn keep_owner(_: &fs::File, _: &fs::Metadata, _: &Path) -> io::Result<()> {
 /// already gone.
 pub fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
-        Ok(()) => sync_dir(parent_dir(path)),
+        Ok(()) => sync_folder(path),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }

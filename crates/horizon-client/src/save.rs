@@ -52,6 +52,7 @@ use horizon_core::{
     ticks::{SavedTick, TickPriority, TickTypeId},
 };
 use horizon_mod_runtime::attachments::{ATTACHMENTS_KEY, attachment_compound};
+use horizon_server_files::durable::sync_folder;
 use horizon_world::worldgen::blending::BlendingData;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -4555,24 +4556,6 @@ pub fn write_durable_io(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     horizon_core::no_follow::write(&temporary, bytes, true)?;
     fs::rename(&temporary, path)?;
     sync_folder(path)
-}
-
-/// The folder of `path` synced, so that a rename into it is on the disk (POSIX; Windows has
-/// no folder handle to sync, and its rename is journaled by NTFS).
-fn sync_folder(path: &Path) -> std::io::Result<()> {
-    #[cfg(any(unix, target_os = "wasi"))]
-    if let Some(dir) = path.parent() {
-        // A bare file name's parent is "": the working directory.
-        let dir = if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        };
-        fs::File::open(dir)?.sync_all()?;
-    }
-    #[cfg(not(any(unix, target_os = "wasi")))]
-    let _ = path;
-    Ok(())
 }
 
 fn write_dat_as(path: &Path, tag: Tag, durable: bool) -> Result<()> {
