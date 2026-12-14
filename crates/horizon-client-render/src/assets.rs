@@ -157,6 +157,37 @@ impl RenderAssets {
     }
 }
 
+/// LZ4 reserves the full input size while encoding. Independent blocks
+/// cost a little compression but bound that scratch space on a WASM heap
+/// that cannot shrink.
+pub(crate) struct PackedPixels(Vec<Vec<u8>>);
+
+impl PackedPixels {
+    const BLOCK: usize = 1 << 20;
+
+    pub(crate) fn new(raw: &[u8]) -> Self {
+        Self(raw.chunks(Self::BLOCK).map(lz4_flex::compress).collect())
+    }
+
+    pub(crate) fn unpack(&self, size: usize) -> Vec<u8> {
+        let mut pixels = vec![0; size];
+        let blocks = pixels.chunks_mut(Self::BLOCK);
+        if blocks.len() != self.0.len()
+            || blocks
+                .zip(&self.0)
+                .any(|(dst, src)| lz4_flex::decompress_into(src, dst).ok() != Some(dst.len()))
+        {
+            pixels.fill(0);
+        }
+        pixels
+    }
+
+    #[cfg(test)]
+    pub(crate) fn compressed_len(&self) -> usize {
+        self.0.iter().map(Vec::len).sum()
+    }
+}
+
 /// The block sprites' pixels for a renderer to upload. Once a renderer has
 /// them ([`Self::pack`]) they are kept lz4-compressed: the GPU holds the
 /// texture array, and the copy only serves a renderer made again (another
@@ -170,7 +201,7 @@ struct PixelStore {
     packing: std::sync::atomic::AtomicBool,
     /// As built; dropped once `packed` holds them.
     raw: std::sync::Mutex<Option<Arc<Vec<u8>>>>,
-    packed: std::sync::OnceLock<Vec<u8>>,
+    packed: std::sync::OnceLock<PackedPixels>,
 }
 impl SpritePixels {
     pub fn new(pixels: Vec<u8>) -> Self {
@@ -191,15 +222,7 @@ impl SpritePixels {
     /// The pixels as built, uncompressed again once packed.
     pub fn get(&self) -> Arc<Vec<u8>> {
         let raw = self.0.raw.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        raw.unwrap_or_else(|| {
-            let packed = self.0.packed.get().map(Vec::as_slice).unwrap_or_default();
-            Arc::new(
-                lz4_flex::decompress_size_prepended(packed)
-                    .ok()
-                    .filter(|p| p.len() == self.0.len)
-                    .unwrap_or_else(|| vec![0; self.0.len]),
-            )
-        })
+        raw.unwrap_or_else(|| Arc::new(self.0.packed.wait().unpack(self.0.len)))
     }
     /// Keep them compressed from now on, once a renderer has uploaded them:
     /// compressed on a thread of their own, the raw copy dropped after.
@@ -212,7 +235,7 @@ impl SpritePixels {
         let job = move || {
             let raw = store.raw.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(raw) = raw {
-                let _ = store.packed.set(lz4_flex::compress_prepend_size(&raw));
+                let _ = store.packed.set(PackedPixels::new(&raw));
                 // `get` reads the compressed copy from here on.
                 *store.raw.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
@@ -737,7 +760,7 @@ mod tests {
                 .0
                 .packed
                 .get()
-                .is_some_and(|p| p.len() < pixels.len())
+                .is_some_and(|p| p.compressed_len() < pixels.len())
         );
         assert_eq!(*stored.get(), pixels);
         assert_eq!(stored.len(), pixels.len());

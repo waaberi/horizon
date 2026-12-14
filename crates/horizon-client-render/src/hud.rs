@@ -1,7 +1,7 @@
 //! 2D overlay: one atlas holding GUI sprites, the bitmap font, item and block
 //! textures, and a batch of textured quads in GUI pixels (vanilla's automatic
 //! GUI scale is applied when drawing).
-use crate::{Result, resource_source::ResourceSource};
+use crate::{Result, assets::PackedPixels, resource_source::ResourceSource};
 use horizon_assets::animation::AnimationMetadata;
 use smallvec::SmallVec;
 use std::{
@@ -117,7 +117,7 @@ pub struct HudAtlas {
     pub pixels: Vec<u8>,
     /// `pixels` compressed (lz4) on a thread of its own once the renderer
     /// has uploaded them: only rebuilding a renderer reads them again.
-    packed: Option<Arc<OnceLock<Vec<u8>>>>,
+    packed: Option<Arc<OnceLock<PackedPixels>>>,
     /// The width each Standard Galactic letter uses in `font/ascii_sga`'s
     /// cell, by ASCII code (the enchanting table's text), read when built.
     pub galactic_widths: [u16; 128],
@@ -1115,12 +1115,7 @@ impl HudAtlas {
             return std::borrow::Cow::Borrowed(&self.pixels);
         };
         let size = (self.width * self.height * 4) as usize;
-        std::borrow::Cow::Owned(
-            lz4_flex::decompress_size_prepended(packed.wait())
-                .ok()
-                .filter(|p| p.len() == size)
-                .unwrap_or_else(|| vec![0; size]),
-        )
+        std::borrow::Cow::Owned(packed.wait().unpack(size))
     }
     /// Keep the pixels compressed from now on, once a renderer has them: the
     /// window's GPU holds the atlas, and a copy as built only serves a
@@ -1137,10 +1132,10 @@ impl HudAtlas {
         let spawned = std::thread::Builder::new()
             .name("Atlas packing".into())
             .spawn(move || {
-                let _ = job_slot.set(lz4_flex::compress_prepend_size(&job_raw));
+                let _ = job_slot.set(PackedPixels::new(&job_raw));
             });
         if spawned.is_err() {
-            let _ = slot.set(lz4_flex::compress_prepend_size(&raw));
+            let _ = slot.set(PackedPixels::new(&raw));
         }
         self.packed = Some(slot);
     }
@@ -6012,10 +6007,10 @@ mod tests {
         // Compression needs pixel bytes, not a resource reload's map/skin slots,
         // font rasterization and full-size atlas. Cover both literal bytes and
         // backreferences: transparent runs, solid rows, repeated patterned rows
-        // and varied RGBA rows, with a buffer just beyond the 64 KiB window.
+        // and varied RGBA rows, including a short final block.
         let mut atlas = HudAtlas::fonts(&ResourceSource::default()).unwrap();
         atlas.width = 128;
-        atlas.height = 160;
+        atlas.height = 2049;
         atlas.pixels = (0..atlas.width * atlas.height)
             .flat_map(|i| {
                 let x = (i % atlas.width) as u8;
@@ -6030,7 +6025,7 @@ mod tests {
         let built = atlas.pixels.clone();
         atlas.pack_pixels();
         assert!(atlas.pixels.is_empty());
-        assert!(atlas.packed.as_ref().unwrap().wait().len() < built.len());
+        assert!(atlas.packed.as_ref().unwrap().wait().compressed_len() < built.len());
         assert!(atlas.pixels() == built.as_slice());
         // Packing again keeps the same image.
         atlas.pack_pixels();
