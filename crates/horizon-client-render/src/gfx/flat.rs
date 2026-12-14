@@ -394,28 +394,33 @@ fn plan(
     let mut mark_calls = [None; MARKS];
     let mut pass_calls = [None; 3];
     let mut total = 0u64;
+    // Find the next split on each boundary so ordinary sections need just
+    // one comparison. Several passes or views can start at the same draw,
+    // even inside the skipped range.
+    let mut next_boundary = 0;
     for (i, (d, &(page, sorted))) in draws.iter().zip(pages).enumerate() {
-        if i == phase1_draws {
-            phase1_calls.get_or_insert(calls.len());
-        }
-        if i == solid_draws {
-            solid_calls = Some(calls.len());
-        }
-        for (k, &from) in marks.iter().enumerate() {
-            if i == from {
-                mark_calls[k].get_or_insert(calls.len());
-            }
-        }
-        for (k, &from) in passes.iter().enumerate() {
-            if i == from {
-                pass_calls[k].get_or_insert(calls.len());
+        let starts = i == next_boundary;
+        if starts {
+            next_boundary = usize::MAX;
+            let phases = [
+                (phase1_draws, &mut phase1_calls),
+                (solid_draws, &mut solid_calls),
+            ];
+            for (from, call) in phases
+                .into_iter()
+                .chain(marks.into_iter().zip(&mut mark_calls))
+                .chain(passes.into_iter().zip(&mut pass_calls))
+            {
+                if from == i {
+                    *call = Some(calls.len());
+                } else if from > i {
+                    next_boundary = next_boundary.min(from);
+                }
             }
         }
         if skip.contains(&i) {
             continue;
         }
-        let starts =
-            i == phase1_draws || i == solid_draws || marks.contains(&i) || passes.contains(&i);
         let page = key(page, sorted);
         match calls.last_mut() {
             Some(last) if last.page == page && !starts => last.count += d[0],
