@@ -14,6 +14,7 @@
 //! build time, or at run time to override it. Without one, sign-in says it is not configured.
 pub mod session;
 
+use horizon_platform::protocol::minecraft_auth;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -65,12 +66,12 @@ impl Endpoints {
         let microsoft = std::env::var("HORIZON_MSA_MICROSOFT_ENDPOINT")
             .ok()
             .filter(|_| cfg!(debug_assertions))
-            .unwrap_or_else(|| "https://login.microsoftonline.com/consumers/oauth2/v2.0".into());
+            .unwrap_or_else(|| minecraft_auth::MICROSOFT.into());
         Self {
             microsoft,
-            xbox_user: "https://user.auth.xboxlive.com/user/authenticate".into(),
-            xsts: "https://xsts.auth.xboxlive.com/xsts/authorize".into(),
-            minecraft: "https://api.minecraftservices.com".into(),
+            xbox_user: minecraft_auth::XBOX_USER.into(),
+            xsts: minecraft_auth::XSTS.into(),
+            minecraft: minecraft_auth::MINECRAFT.into(),
         }
     }
 }
@@ -647,89 +648,47 @@ fn minecraft_login(
     ms_access: &str,
     progress: &dyn Fn(session::Phase),
 ) -> Result<Minecraft, String> {
-    progress(session::Phase::Xbox);
-    let (status, xbl) = send(
-        request_to("POST", &ep.xbox_user),
-        Some(Body::Json(json!({
-            "Properties": {
-                "AuthMethod": "RPS",
-                "SiteName": "user.auth.xboxlive.com",
-                "RpsTicket": format!("d={ms_access}"),
-            },
-            "RelyingParty": "http://auth.xboxlive.com",
-            "TokenType": "JWT",
-        }))),
-        "Xbox Live",
-    )?;
-    let xbl_token = str_field(&xbl, "Token")
-        .filter(|_| status == 200)
-        .ok_or("Xbox Live refused the sign-in.")?;
-    let (status, xsts) = send(
-        request_to("POST", &ep.xsts),
-        Some(Body::Json(json!({
-            "Properties": { "SandboxId": "RETAIL", "UserTokens": [xbl_token] },
-            "RelyingParty": "rp://api.minecraftservices.com/",
-            "TokenType": "JWT",
-        }))),
-        "Xbox Live",
-    )?;
-    if let Some(code) = xsts.get("XErr").and_then(Value::as_u64) {
-        return Err(xsts_error(code));
-    }
-    let claims = xsts.pointer("/DisplayClaims/xui/0");
-    let (Some(xsts_token), Some(uhs)) = (
-        str_field(&xsts, "Token").filter(|_| status == 200),
-        claims.and_then(|c| str_field(c, "uhs")),
-    ) else {
-        return Err("Xbox Live refused the sign-in.".into());
-    };
-    let xuid = claims.and_then(|c| str_field(c, "xid"));
-    progress(session::Phase::Minecraft);
-    let (token, expires_in) = minecraft_token(ep, &format!("XBL3.0 x={uhs};{xsts_token}"))?;
-    Ok(Minecraft {
-        token,
-        expires_at: now().saturating_add(expires_in.min(7 * 86_400)),
-        xuid,
-    })
-}
+    use futures_util::FutureExt;
+    use minecraft_auth::{Endpoint, Error};
 
-/// The Minecraft access token and its lifetime from the XSTS one (`XBL3.0 x=<uhs>;<token>`).
-/// `launcher/login` first: a new account's token from `login_with_xbox` names no profile, so
-/// joining an online-mode server answers "Profile not found" (found and diagnosed by
-/// martipops). `login_with_xbox` stays the fallback, so a sign-in that worked before still does
-/// when the other refuses.
-fn minecraft_token(ep: &Endpoints, xtoken: &str) -> Result<(String, u64), String> {
-    let lifetime = |v: &Value| v.get("expires_in").and_then(Value::as_u64).unwrap_or(86400);
-    let launcher = send(
-        request_to("POST", &format!("{}/launcher/login", ep.minecraft)),
-        Some(Body::Json(
-            json!({ "xtoken": xtoken, "platform": "PC_LAUNCHER" }),
-        )),
-        "the Minecraft services",
-    );
-    if let Ok((200, v)) = &launcher {
-        if let Some(token) = str_field(v, "access_token") {
-            return Ok((token, lifetime(v)));
-        }
-    }
-    let (status, mc) = send(
-        request_to(
-            "POST",
-            &format!("{}/authentication/login_with_xbox", ep.minecraft),
-        ),
-        Some(Body::Json(json!({ "identityToken": xtoken }))),
-        "the Minecraft services",
-    )?;
-    match (status, str_field(&mc, "access_token")) {
-        (200, Some(token)) => Ok((token, lifetime(&mc))),
-        // New Azure apps are refused until Mojang approves them (Minecraft API access).
-        (403, _) => Err(
+    progress(session::Phase::Xbox);
+    let session = minecraft_auth::exchange(ms_access, |endpoint, body| {
+        let url = endpoint.url(&ep.xbox_user, &ep.xsts, &ep.minecraft);
+        let service = match endpoint {
+            Endpoint::XboxUser | Endpoint::Xsts => "Xbox Live",
+            Endpoint::LauncherLogin | Endpoint::LoginWithXbox => {
+                if matches!(endpoint, Endpoint::LauncherLogin) {
+                    progress(session::Phase::Minecraft);
+                }
+                "the Minecraft services"
+            }
+        };
+        std::future::ready(send(
+            request_to("POST", &url),
+            Some(Body::Json(body)),
+            service,
+        ))
+    })
+    .now_or_never()
+    .expect("the launcher completes each HTTP request synchronously")
+    .map_err(|error| match error {
+        Error::Transport(message) => message,
+        Error::Xbox => "Xbox Live refused the sign-in.".into(),
+        Error::Xsts(code) => xsts_error(code),
+        Error::Minecraft(403) => {
             "The Minecraft services refused this launcher: its app is not approved by Mojang yet."
-                .into(),
-        ),
-        (429, _) => Err("Too many sign-ins in a short time. Wait a minute and try again.".into()),
-        _ => Err("The Minecraft services refused the sign-in.".into()),
-    }
+                .into()
+        }
+        Error::Minecraft(429) => {
+            "Too many sign-ins in a short time. Wait a minute and try again.".into()
+        }
+        Error::Minecraft(_) => "The Minecraft services refused the sign-in.".into(),
+    })?;
+    Ok(Minecraft {
+        token: session.token,
+        expires_at: now().saturating_add(session.expires_in),
+        xuid: session.xuid,
+    })
 }
 
 fn bearer(request: Request, token: &str) -> Request {
