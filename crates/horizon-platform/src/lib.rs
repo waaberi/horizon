@@ -37,16 +37,16 @@ pub mod world {
     pub use horizon_world::{compression, region};
 }
 
-/// What a server list and a profile head need of the network protocol.
+/// Sign-in, server lists and the network protocol.
 #[cfg(feature = "protocol")]
 pub mod protocol {
     pub use horizon_protocol::crypto::offline_uuid;
-    pub use horizon_protocol::server_redirect;
     /// What a server that logs players in on behalf of another (`horizon-server`'s `[proxy]`) speaks: the
     /// codecs, packets, ids, connection framing, encryption and the account-service hash.
     pub use horizon_protocol::{
         Error, PROTOCOL_VERSION, buf, connection, crypto, ids, packets, rsa,
     };
+    pub use horizon_protocol::{minecraft_auth, server_redirect};
 }
 
 /// The preparer: the game's files from the player's own Minecraft install.
