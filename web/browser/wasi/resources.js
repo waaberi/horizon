@@ -1,3 +1,5 @@
+import { recentFiles } from './cache.js';
+
 function check(url, response) {
   if (!response.ok) throw new Error(`${url} failed with HTTP ${response.status}`);
   return response;
@@ -98,9 +100,11 @@ async function mediaCache(manifest) {
 }
 
 // Sound variants share one read. A failure only resets this group.
-function media(name, length, files, assets, cache, saved) {
+function media(name, length, files, assets, storage) {
   if (!/^[a-f0-9]{64}\.(bin|json)$/.test(name)) throw new Error('Invalid asset manifest.');
   const url = '../media/' + name;
+  const { cache } = storage;
+  let saved = storage.saved?.has(name);
   let loading;
   async function load() {
     if (saved) {
@@ -111,6 +115,7 @@ function media(name, length, files, assets, cache, saved) {
       } catch {
         // A damaged or evicted entry can be downloaded again.
       }
+      saved = false;
     }
     const response = check(url, await fetch(url, {
       signal: AbortSignal.timeout(30000), cache: cache ? 'no-store' : 'default',
@@ -132,21 +137,32 @@ function media(name, length, files, assets, cache, saved) {
     loading = null;
     throw error;
   });
+  const group = {
+    read,
+    release() { loading = null; },
+    async preload() {
+      await read();
+      if (saved) group.release();
+      return length;
+    },
+  };
   let offset = 0;
   for (const [path, size] of files) {
     const start = offset;
     offset += size;
-    assets.push([path, { length: size, read: async () => (await read()).subarray(start, start + size) }]);
+    assets.push([path, {
+      length: size,
+      async read() {
+        const bytes = await read();
+        // All variants share this buffer. Keep the only copy if the
+        // offline download couldn't be stored on disk.
+        if (saved || storage.online) storage.recent?.keep(group, length);
+        return bytes.subarray(start, start + size);
+      },
+    }]);
   }
   if (offset !== length) throw new Error('Invalid asset lengths.');
-  return {
-    read,
-    async preload() {
-      await read();
-      if (saved) loading = null;
-      return length;
-    },
-  };
+  return group;
 }
 
 async function processGroups(groups, action) {
@@ -161,16 +177,16 @@ export async function readAssets(progress, multiplayer = false) {
   const packed = manifest.reduce((sum, [, length, files]) => sum + (files ? 0 : length), 0);
   const size = multiplayer ? packed : manifest.reduce((sum, [, length]) => sum + length, 0);
   const bytes = await readPack(packed, size, progress);
-  const { cache, saved } = multiplayer ? {} : await mediaCache(manifest);
+  const storage = multiplayer ? { online: true } : await mediaCache(manifest);
+  storage.recent = recentFiles(group => group.release());
   const assets = [], pending = [], offline = [];
   let offset = 0, loaded = packed;
   for (const [name, length, files] of manifest) {
     if (files) {
-      const local = saved?.has(name);
-      const group = media(name, length, files, assets, cache, local);
+      const group = media(name, length, files, assets, storage);
       if (multiplayer) continue;
       offline.push(group);
-      if (local) loaded += length;
+      if (storage.saved?.has(name)) loaded += length;
       else pending.push(group);
     } else {
       assets.push([name, bytes.subarray(offset, offset + length)]);
@@ -186,7 +202,10 @@ export async function readAssets(progress, multiplayer = false) {
   });
   async function freeSpace() {
     // Keep offline media usable even if a save needs its disk space.
-    await processGroups(offline, group => group.read().catch(() => {}));
+    if (!multiplayer) {
+      storage.recent = null;
+      await processGroups(offline, group => group.read().catch(() => {}));
+    }
     return discardAssetCaches();
   }
   return { assets, pack: bytes.buffer, freeSpace };

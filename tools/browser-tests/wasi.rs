@@ -157,6 +157,17 @@ fn main() {
         save.sync_all().unwrap();
         assert_eq!(fs::read("/resources/unused.ogg").unwrap(), b"more");
         if env::var_os("TEST_HIGH_POINTERS").is_some() {
+            // This group exceeds the media budget. Its open view survives
+            // eviction and other variants can be reopened without the host.
+            let mut track = fs::File::open("/resources/long.ogg").unwrap();
+            drop(fs::File::open("/resources/long.ogg").unwrap());
+            assert_eq!(fs::read("/resources/unused.ogg").unwrap(), b"more");
+            let mut end = [0; 4];
+            track.seek(SeekFrom::End(-4)).unwrap();
+            track.read_exact(&mut end).unwrap();
+            assert_eq!(&end, b"more");
+            drop(track);
+
             // Another descriptor still references this region. Force enough
             // closed files through the cache to evict older persisted tails.
             let mut held = fs::File::open(&region).unwrap();

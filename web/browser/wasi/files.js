@@ -1,5 +1,7 @@
 // A single descriptor table for the process. A File can cross thread boundaries
 // in Rust; cursors, renames and descriptors must refer to the same objects.
+import { recentFiles } from './cache.js';
+
 const BADF = 8, EXIST = 20, FBIG = 22, INVAL = 28, IO = 29, ISDIR = 31, NOENT = 44,
   NOTDIR = 54, NOTEMPTY = 55, ROFS = 69, NOTCAPABLE = 76;
 const CHARACTER = 2, DIRECTORY = 3, FILE = 4;
@@ -8,8 +10,6 @@ const READ = 2n, WRITE = 64n, ALL_RIGHTS = (1n << 28n) - 1n;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 export const PAGE = 65536;
-// Keep recently closed regions handy without retaining every world visited.
-const IDLE_BYTES = 16 * 1024 * 1024;
 
 export function mount({ memory, assets, stored, readFile, changed, flush, download, worldOpen }) {
   let inode = 0n, nextFd = 4, worldLocks = 0;
@@ -48,7 +48,10 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
   for (const [name, bytes] of assets) {
     const path = name.replace(/^(?:\/resources\/|\/)/, '');
     const file = install(resources, path, bytes, 0n);
-    if (bytes.read) file.read = bytes.read;
+    if (bytes.read) {
+      file.media = bytes;
+      file.read = bytes.read;
+    }
     index.push([path, bytes.byteOffset ?? null, bytes.length]);
   }
   for (const record of stored) {
@@ -63,27 +66,26 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
 
   // Only clean, closed files can lose their tail. Opening, changing, or
   // renaming a file takes it out of the idle set before its bytes can change.
-  const idle = new Set();
-  let idleBytes = 0;
-  function pin(file) {
-    if (idle.delete(file)) idleBytes -= file.bytes.byteLength;
-  }
+  const idle = recentFiles(file => {
+    file.bytes = file.bytes.slice(0, PAGE);
+    const record = { path: file.savedPath, bytes: file.bytes, size: file.size };
+    file.read = () => readFile(record);
+  });
   function park(file) {
-    if (!file.savedPath || file.opens || file.read || file.loading || idle.has(file)) return;
+    // A sound can be a small view of a much larger download. Only its open
+    // descriptors need the view. The media cache owns the whole group.
+    if (file.media) {
+      file.bytes = file.media;
+      file.read = file.media.read;
+      return;
+    }
+    if (!file.savedPath || file.opens || file.read || file.loading) return;
     if (file.size <= PAGE) {
       // A truncate can leave the previous large allocation behind.
       if (file.bytes.byteLength > PAGE) file.bytes = file.bytes.slice(0, file.size);
       return;
     }
-    idle.add(file);
-    idleBytes += file.bytes.byteLength;
-    while (idleBytes > IDLE_BYTES) {
-      const oldest = idle.values().next().value;
-      pin(oldest);
-      oldest.bytes = oldest.bytes.slice(0, PAGE);
-      const record = { path: oldest.savedPath, bytes: oldest.bytes, size: oldest.size };
-      oldest.read = () => readFile(record);
-    }
+    idle.keep(file, file.bytes.byteLength);
   }
   function persisted(path, file) {
     if (!file.parent || file.children) return;
@@ -107,7 +109,7 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
   // An unlinked open file is still readable, but no longer has a saved name.
   function save(file, removed = false, range) {
     if (!file.parent) return;
-    pin(file);
+    idle.remove(file);
     file.savedPath = undefined;
     let path = file.name;
     for (let dir = file.parent; dir !== game; dir = dir.parent) {
@@ -356,14 +358,14 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
       if ((oflags & OPEN_DIR) && !file.children) throw NOTDIR;
       if (file.read) return load(file).then(() => invoke('path_open', [...arguments]), error => {
         // A missing optional asset can be retried on the next open.
-        if (file.bytes.read) return IO;
+        if (file.media) return IO;
         throw error;
       });
       if ((rights & WRITE) || (oflags & TRUNCATE)) {
         if (file.children) throw ISDIR;
         writable(file);
       }
-      pin(file);
+      idle.remove(file);
       if (oflags & TRUNCATE) {
         resize(file, 0);
         touch(file);
@@ -405,7 +407,7 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
       loadTree(file, pending);
       if (pending.length) return Promise.all(pending).then(() => invoke('path_rename', [...arguments]));
       if (old) {
-        pin(old);
+        idle.remove(old);
         old.parent = null;
         old.savedPath = undefined;
       }

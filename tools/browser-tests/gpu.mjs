@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { chromium } from 'playwright-core';
+import { withBrowser } from './fixture.mjs';
 
 const root = resolve(import.meta.dirname, '../../web/browser');
 const hardware = process.argv.includes('--hardware');
@@ -47,30 +47,8 @@ const files = new Map([
     };
   `]],
 ]);
-for (const name of ['gpu/index', 'wasi/index', 'wasi/worker', 'wasi/files', 'wasi/resources']) {
-  files.set(`/${name}.js`, ['text/javascript', readFileSync(join(root, `${name}.js`))]);
-}
-const browser = await chromium.launch({
-  executablePath: process.env.CHROME_BINARY,
-  args: hardware ? ['--enable-gpu', '--enable-features=Vulkan'] :
-    ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=swiftshader', '--use-vulkan=swiftshader'],
-});
-try {
-  const context = await browser.newContext();
-  await context.route('**/*', route => {
-    const file = files.get(new URL(route.request().url()).pathname);
-    if (!file) return route.abort();
-    return route.fulfill({
-      contentType: file[0], body: file[1],
-      headers: {
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp',
-      },
-    });
-  });
-  const page = await context.newPage();
-  page.on('console', m => console.log(m.text()));
-  await page.goto('https://localhost/');
+files.set('/gpu/index.js', ['text/javascript', readFileSync(join(root, 'gpu/index.js'))]);
+await withBrowser(files, async page => {
   await page.evaluate(async hardware => {
     const { chooseDisplay } = await import('/gpu/index.js');
     const canvas = document.querySelector('canvas');
@@ -131,6 +109,7 @@ try {
     }
   }, hardware);
   console.log('Horizon HUD rendering, GPU readback and canvas presentation passed');
-} finally {
-  await browser.close();
-}
+}, {
+  args: hardware ? ['--enable-gpu', '--enable-features=Vulkan'] :
+    ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=swiftshader', '--use-vulkan=swiftshader'],
+});

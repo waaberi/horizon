@@ -17,7 +17,8 @@ try {
     join(import.meta.dirname, 'wasi.rs'), '-o', guest,
   ], { stdio: 'inherit' });
   const music = 'a'.repeat(64), unused = 'b'.repeat(64), retry = 'c'.repeat(64);
-  const mediaBytes = 4 << 20;
+  const large = process.argv.includes('--large');
+  const mediaBytes = (large ? 20 : 4) << 20;
   const files = new Map([
     ['/resources.json', ['application/json', JSON.stringify([
       ['other', 3], [music + '.bin', 7, [['hit.ogg', 3], ['music.ogg', 4]]],
@@ -60,7 +61,7 @@ try {
   await withBrowser(files, async page => {
     // The 4 MiB optional group and a 3 MiB write fit separately. The
     // large run needs room for its own 20 MiB region exercise instead.
-    if (!process.argv.includes('--large')) {
+    if (!large) {
       const session = await page.context().newCDPSession(page);
       await session.send('Storage.overrideQuotaForOrigin', { origin: 'https://localhost', quotaSize: 5 << 20 });
     }
@@ -135,7 +136,7 @@ try {
       }
       if (mode === 'rename' && errors[0]?.message.includes('IndexedDB transaction aborted')) errors.shift();
       if (errors.length) throw errors[0];
-    }, { mode, large: process.argv.includes('--large') });
+    }, { mode, large });
     // A truncated download must fail before the client starts and leave the
     // save database available for a retry with the complete pack.
     await assert.rejects(run('create'), /Incomplete resources/);
