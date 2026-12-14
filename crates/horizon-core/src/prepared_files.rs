@@ -104,9 +104,9 @@ impl PreparedFiles {
     }
     /// At most the first `max` bytes of `name`, as [`PreparedFiles::read`].
     pub fn read_head(&self, name: &str, max: u64) -> Option<io::Result<Vec<u8>>> {
-        Some(self.read_entry(name, self.entry(name)?, max))
+        Some(self.read_entry(self.entry(name)?, max))
     }
-    fn read_entry(&self, name: &str, entry: &Entry, max: u64) -> io::Result<Vec<u8>> {
+    fn read_entry(&self, entry: &Entry, max: u64) -> io::Result<Vec<u8>> {
         let mut bytes = vec![0; entry.len.min(max) as usize];
         if bytes.is_empty() {
             return Ok(bytes);
@@ -120,7 +120,8 @@ impl PreparedFiles {
             }
             #[cfg(any(target_os = "wasi", test))]
             (Source::Bundle { root, .. }, Offset::Deferred) => {
-                File::open(root.join(name)).and_then(|mut file| file.read_exact(&mut bytes))
+                File::open(root.join(self.name(entry)))
+                    .and_then(|mut file| file.read_exact(&mut bytes))
             }
             #[cfg(any(target_os = "wasi", test))]
             (Source::Disk(_), Offset::Deferred) => {
@@ -255,7 +256,7 @@ impl MountedPath<'_> {
     pub fn packed_bytes(&self) -> Option<Vec<u8>> {
         let entry = self.files.entry(&self.name)?;
         match entry.offset {
-            Offset::Packed(_) => self.files.read_entry(&self.name, entry, u64::MAX).ok(),
+            Offset::Packed(_) => self.files.read_entry(entry, u64::MAX).ok(),
             #[cfg(any(target_os = "wasi", test))]
             Offset::Deferred => None,
         }

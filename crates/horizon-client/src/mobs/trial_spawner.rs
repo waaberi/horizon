@@ -195,9 +195,8 @@ pub fn load_registry(root: &Path) {
                     ) else {
                         continue;
                     };
-                    let config = std::fs::read(&path)
+                    let config = horizon_world::json_file::read(&path)
                         .ok()
-                        .and_then(|b| serde_json::from_slice(&b).ok())
                         .and_then(|v| TrialConfig::decode(&crate::scoreboard::json_to_tag(&v)));
                     match config {
                         Some(c) => {

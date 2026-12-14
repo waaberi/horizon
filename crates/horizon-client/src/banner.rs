@@ -64,7 +64,7 @@ fn read_tag_inner(
         "data/minecraft/tags/banner_pattern/{}.json",
         name.trim_start_matches("minecraft:")
     ));
-    let v: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let v: Value = horizon_world::json_file::read(&path).ok()?;
     let values = v["values"].as_array()?;
     let mut out: Vec<Arc<str>> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -127,10 +127,7 @@ impl Banners {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let Some(v) = fs::read(&path)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            else {
+            let Ok(v) = horizon_world::json_file::read::<Value>(&path) else {
                 continue;
             };
             let asset = v["asset_id"]

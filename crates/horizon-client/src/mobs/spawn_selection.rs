@@ -26,7 +26,6 @@ use serde_json::Value;
 use std::{
     borrow::{Borrow, Cow},
     collections::HashMap,
-    fs,
     path::Path,
 };
 
@@ -737,9 +736,8 @@ impl StructureSpawns {
             overrides.insert(id, map);
         }
         let mut overrides = FxHashMap::default();
-        if let Some(Value::Object(entries)) = fs::read(root.join("worldgen/structures.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        if let Ok(Value::Object(entries)) =
+            horizon_world::json_file::read(&root.join("worldgen/structures.json"))
         {
             for (id, value) in entries {
                 if let Some(value) = value
@@ -750,27 +748,17 @@ impl StructureSpawns {
                 }
             }
         }
-        for ns in fs::read_dir(root.join("data"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let dir = ns.path().join("worldgen/structure");
+        let data = root.join("data");
+        for ns in crate::json_folder::namespaces(&data) {
+            let dir = data.join(&ns).join("worldgen/structure");
             let Ok(files) = crate::json_folder::list(&dir) else {
                 continue;
             };
             for (name, path) in files {
-                let Some(v) = fs::read(path)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                else {
+                let Ok(v) = horizon_world::json_file::read(&path) else {
                     continue;
                 };
-                insert(
-                    &mut overrides,
-                    format!("{}:{}", ns.file_name().to_string_lossy(), name),
-                    &v,
-                );
+                insert(&mut overrides, format!("{ns}:{name}"), &v);
             }
         }
         Self { overrides }
