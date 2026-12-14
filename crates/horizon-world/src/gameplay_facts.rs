@@ -19,27 +19,34 @@ pub fn with_states<T, E: From<io::Error>>(
 ) -> Result<T, E> {
     let path = root.join("gameplay-facts.json");
     let bytes = json_file::read_bytes(&path)?;
-    let validate = || json_file::parse::<Validate>(&path, &bytes).map(drop);
-    let decode = || {
-        let raw: Gameplay<'_> = json_file::parse(&path, &bytes)?;
-        let entries = raw
-            .states
-            .0
-            .ok_or_else(|| crate::compression::invalid("missing gameplay states"))?;
-        consume(&entries)
-    };
+    let decode = || consume(&project(&path, &bytes)?);
     if !parallel {
-        validate()?;
+        validate(&path, &bytes)?;
         return decode();
     }
     std::thread::scope(|scope| {
-        let validated = scope.spawn(validate);
+        let validated = scope.spawn(|| validate(&path, &bytes));
         let decoded = decode();
         validated
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
         decoded
     })
+}
+
+// The benchmark times these passes separately. Loaders use with_states so
+// skipped geometry is always validated before a result can escape.
+#[doc(hidden)]
+pub fn validate(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    json_file::parse::<Validate>(path, bytes).map(drop)
+}
+
+#[doc(hidden)]
+pub fn project<'a>(path: &Path, bytes: &'a [u8]) -> io::Result<Vec<Entry<'a>>> {
+    json_file::parse::<Gameplay<'_>>(path, bytes)?
+        .states
+        .0
+        .ok_or_else(|| crate::compression::invalid("missing gameplay states"))
 }
 
 // RawValue skips numeric range and depth checks. A non-allocating validation pass
