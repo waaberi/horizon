@@ -617,10 +617,11 @@ impl Snapshot {
             .item_tags
             .iter()
             .map(|(name, members)| {
-                (
-                    name.clone(),
-                    members.iter().cloned().collect::<Vec<String>>(),
-                )
+                // A restored HashSet has its own iteration order. Give each
+                // tag a stable representation in the snapshot.
+                let mut members: Vec<_> = members.iter().cloned().collect();
+                members.sort_unstable();
+                (name.clone(), members)
             })
             .collect();
         Self {
