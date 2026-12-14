@@ -48,6 +48,14 @@ impl From<SampleError> for BiomeError {
     }
 }
 
+/// The quantized import shared by data-generator reports and prepared presets.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct QuantizedBiome {
+    pub biome: String,
+    pub coordinates: [[i64; 2]; 6],
+    pub offset: i64,
+}
+
 #[derive(Debug)]
 pub struct MultiNoiseBiomeSource {
     parameters: ClimateIndex<String>,
@@ -66,46 +74,19 @@ impl MultiNoiseBiomeSource {
     /// codec: [{"coordinates":[[min,max]; six],"offset":long,"biome":id}].
     /// Built-in numeric tables stay private and are authenticated by the runner.
     pub fn from_quantized_json(json: &str) -> Result<Self, BiomeError> {
-        let input: serde_json::Value = serde_json::from_str(json).map_err(DecodeError::from)?;
-        let mut entries = Vec::new();
-        for entry in input
-            .as_array()
-            .ok_or(DecodeError::Field("biome parameter list"))?
-        {
-            let raw = entry["coordinates"]
-                .as_array()
-                .filter(|v| v.len() == 6)
-                .ok_or(DecodeError::Field("climate coordinates"))?;
-            let mut coordinates = [Parameter::new(0, 0); 6];
-            for (coordinate, raw) in coordinates.iter_mut().zip(raw) {
-                let raw = raw
-                    .as_array()
-                    .filter(|v| v.len() == 2)
-                    .ok_or(DecodeError::Field("climate interval"))?;
-                *coordinate = Parameter::new(
-                    raw[0]
-                        .as_i64()
-                        .ok_or(DecodeError::Field("climate minimum"))?,
-                    raw[1]
-                        .as_i64()
-                        .ok_or(DecodeError::Field("climate maximum"))?,
-                );
-            }
-            let offset = entry["offset"]
-                .as_i64()
-                .ok_or(DecodeError::Field("climate offset"))?;
-            let biome = entry["biome"]
-                .as_str()
-                .ok_or(DecodeError::Field("biome identifier"))?;
-            entries.push((
-                ParameterPoint {
-                    coordinates,
-                    offset,
-                },
-                biome.to_owned(),
-            ));
-        }
-        Self::new(entries)
+        let entries: Vec<QuantizedBiome> = serde_json::from_str(json).map_err(DecodeError::from)?;
+        Self::new(
+            entries
+                .into_iter()
+                .map(|entry| {
+                    let point = ParameterPoint {
+                        coordinates: entry.coordinates.map(|[min, max]| Parameter::new(min, max)),
+                        offset: entry.offset,
+                    };
+                    (point, entry.biome)
+                })
+                .collect(),
+        )
     }
     pub fn parameters(&self) -> &ClimateIndex<String> {
         &self.parameters

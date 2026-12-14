@@ -1,6 +1,7 @@
 //! Seed-independent registry resources and their load boundary.
 use super::super::biome_source::BiomeSourceDefinition;
 use super::*;
+use horizon_core::prepared_files;
 /// Feature resources for the FEATURES status, keyed by resource identifier.
 pub(in crate::worldgen) struct FeatureResources {
     pub(in crate::worldgen) features: BTreeMap<String, String>,
@@ -98,8 +99,8 @@ fn read_bundle(
     name: &str,
 ) -> Result<Bundle, GeneratorError> {
     let path = dir.join(format!("{name}.json"));
-    let text =
-        fs::read_to_string(&path).map_err(|e| resource(format!("{}: {e}", path.display())))?;
+    let text = prepared_files::read_to_string(&path)
+        .map_err(|e| resource(format!("{}: {e}", path.display())))?;
     Ok(overrides.apply(name, serde_json::from_str(&text)?))
 }
 fn read_optional_bundle(
@@ -107,7 +108,7 @@ fn read_optional_bundle(
     overrides: &WorldgenOverrides,
     name: &str,
 ) -> Result<Option<Bundle>, GeneratorError> {
-    if dir.join(format!("{name}.json")).exists() {
+    if prepared_files::is_file(&dir.join(format!("{name}.json"))) {
         read_bundle(dir, overrides, name).map(Some)
     } else {
         Ok(None)
@@ -192,8 +193,9 @@ impl GeneratorData {
         ov: &WorldgenOverrides,
     ) -> Result<Arc<Self>, GeneratorError> {
         let mut warnings = Vec::new();
-        let flags: Vec<(bool, bool)> =
-            serde_json::from_str(&fs::read_to_string(dir.join("block_flags.json"))?)?;
+        let flags: Vec<(bool, bool)> = serde_json::from_str(&prepared_files::read_to_string(
+            &dir.join("block_flags.json"),
+        )?)?;
         if flags.len() != registry.len() {
             return Err(resource("block_flags.json does not match the registry"));
         }
@@ -245,7 +247,9 @@ impl GeneratorData {
         let structures = loading({
             let (dir, tags, ov) = (dir.to_owned(), block_tags.clone(), ov.clone());
             move || -> Result<_, GeneratorError> {
-                let Ok(json) = fs::read_to_string(dir.join("blocks/structure-blocks.json")) else {
+                let Ok(json) =
+                    prepared_files::read_to_string(&dir.join("blocks/structure-blocks.json"))
+                else {
                     return Ok(None);
                 };
                 Ok(Some(Arc::new(
@@ -311,14 +315,16 @@ impl GeneratorData {
                 };
                 presets
                     .entry(format!("minecraft:{stem}"))
-                    .or_insert(quantize_parameter_report(&fs::read_to_string(&path)?)?);
+                    .or_insert(quantize_parameter_report(&prepared_files::read_to_string(
+                        &path,
+                    )?)?);
             }
         }
         let source_catalog =
             BiomeSourceCatalog::new(&biome_set, &biome_tags, &presets.keys().cloned().collect())?;
         let carvers = CarverCatalog::from_json(&read_bundle(dir, ov, "carvers")?)?;
         let left_out: BTreeSet<String> =
-            match fs::read_to_string(dir.join(crate::worldgen::carver::LEFT_OUT)) {
+            match prepared_files::read_to_string(&dir.join(crate::worldgen::carver::LEFT_OUT)) {
                 Ok(text) => serde_json::from_str(&text)?,
                 Err(_) => BTreeSet::new(),
             };

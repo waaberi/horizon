@@ -153,47 +153,74 @@ use noise_settings::DecodedNoiseSettings;
 /// Convert a data-generator `biome_parameters` report into the quantized
 /// preset table format, using vanilla's float `quantizeCoord`.
 pub(crate) fn quantize_parameter_report(json: &str) -> Result<String, GeneratorError> {
-    let report: Value = serde_json::from_str(json)?;
-    let float = |v: &Value| -> Result<i64, GeneratorError> {
-        let text = v.to_string();
-        text.parse::<f32>()
-            .map(quantize)
-            .map_err(|_| resource("biome parameter value"))
-    };
-    let mut entries = Vec::new();
-    for entry in report["biomes"]
-        .as_array()
-        .ok_or_else(|| resource("biome parameter report"))?
-    {
-        let parameters = &entry["parameters"];
-        let mut coordinates = Vec::new();
-        for key in [
-            "temperature",
-            "humidity",
-            "continentalness",
-            "erosion",
-            "depth",
-            "weirdness",
-        ] {
-            let value = &parameters[key];
-            coordinates.push(match value.as_array() {
-                Some(range) if range.len() == 2 => {
-                    serde_json::json!([float(&range[0])?, float(&range[1])?])
-                }
-                None if value.is_number() => {
-                    let v = float(value)?;
-                    serde_json::json!([v, v])
-                }
-                _ => return Err(resource("biome parameter interval")),
-            });
-        }
-        entries.push(serde_json::json!({
-            "coordinates": coordinates,
-            "offset": float(&parameters["offset"])?,
-            "biome": entry["biome"],
-        }));
+    use super::biome::QuantizedBiome;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Report {
+        biomes: Vec<Entry>,
     }
-    Ok(Value::Array(entries).to_string())
+    #[derive(Deserialize)]
+    struct Entry {
+        biome: String,
+        parameters: Parameters,
+    }
+    #[derive(Deserialize)]
+    struct Parameters {
+        temperature: Interval,
+        humidity: Interval,
+        continentalness: Interval,
+        erosion: Interval,
+        depth: Interval,
+        weirdness: Interval,
+        offset: Coordinate,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Interval {
+        Range([Coordinate; 2]),
+        Point(Coordinate),
+    }
+
+    // Preserve the report's decimal-to-float rounding. Going through a
+    // binary f64 can move a coordinate across a quantization boundary.
+    #[derive(Deserialize)]
+    #[serde(try_from = "serde_json::Number")]
+    struct Coordinate(i64);
+
+    impl TryFrom<serde_json::Number> for Coordinate {
+        type Error = std::num::ParseFloatError;
+        fn try_from(value: serde_json::Number) -> Result<Self, Self::Error> {
+            value.to_string().parse::<f32>().map(quantize).map(Self)
+        }
+    }
+
+    let report: Report = serde_json::from_str(json)?;
+    let entries: Vec<_> = report
+        .biomes
+        .into_iter()
+        .map(|entry| {
+            let p = entry.parameters;
+            let coordinates = [
+                p.temperature,
+                p.humidity,
+                p.continentalness,
+                p.erosion,
+                p.depth,
+                p.weirdness,
+            ]
+            .map(|value| match value {
+                Interval::Range(pair) => pair.map(|v| v.0),
+                Interval::Point(v) => [v.0; 2],
+            });
+            QuantizedBiome {
+                biome: entry.biome,
+                coordinates,
+                offset: p.offset.0,
+            }
+        })
+        .collect();
+    Ok(serde_json::to_string(&entries)?)
 }
 /// `load` on a thread of its own ("Worldgen loader").
 fn loading<T: Send + 'static>(
@@ -5144,6 +5171,10 @@ mod tests {
             serde_json::json!([{"coordinates":[[-4500,-1500],[-10000,-3500],[-1100,300],
                 [4500,5500],[0,0],[-2633,-500]],"offset":0,"biome":"minecraft:plains"}])
         );
+        let boundary = report.replace(r#""offset":0.0"#, r#""offset":0.00029999999969732016"#);
+        let table: Value =
+            serde_json::from_str(&quantize_parameter_report(&boundary).unwrap()).unwrap();
+        assert_eq!(table[0]["offset"], 2);
         assert!(
             quantize_parameter_report(r#"{"biomes":[{"parameters":{"temperature":"x"}}]}"#)
                 .is_err()

@@ -133,62 +133,39 @@ pub struct StateTransforms {
 }
 impl StateTransforms {
     pub fn from_json(json: &str, states: usize) -> Result<Self, super::DecodeError> {
-        let value: serde_json::Value = serde_json::from_str(json)?;
-        let arr = |key: &'static str| {
-            value[key]
-                .as_array()
-                .cloned()
-                .ok_or(super::DecodeError::Field(key))
-        };
-        let ids = |v: &serde_json::Value| -> Vec<u32> {
-            v.as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_u64())
-                        .map(|x| x as u32)
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let rotate = arr("rotate")?
-            .iter()
-            .map(|v| {
-                let v = ids(v);
-                [v[0], v[1], v[2]]
-            })
-            .collect::<Vec<_>>();
-        let mirror = arr("mirror")?
-            .iter()
-            .map(|v| {
-                let v = ids(v);
-                [v[0], v[1]]
-            })
-            .collect::<Vec<_>>();
-        let full = arr("full_block")?
-            .iter()
-            .map(|v| v.as_bool().unwrap_or(false))
-            .collect::<Vec<_>>();
-        if rotate.len() != states || mirror.len() != states || full.len() != states {
+        #[derive(serde::Deserialize)]
+        struct Tables {
+            rotate: Vec<[u32; 3]>,
+            mirror: Vec<[u32; 2]>,
+            full_block: Vec<bool>,
+            #[serde(default)]
+            loot_containers: Vec<u32>,
+            #[serde(default)]
+            block_entities: BTreeMap<String, Vec<u32>>,
+        }
+        let tables: Tables = serde_json::from_str(json)?;
+        if tables.rotate.len() != states
+            || tables.mirror.len() != states
+            || tables.full_block.len() != states
+        {
             return Err(super::DecodeError::Field("structure block table size"));
         }
-        let loot = ids(&value["loot_containers"])
-            .into_iter()
-            .map(BlockStateId)
-            .collect();
         let mut entity_types = HashMap::new();
-        if let Some(types) = value["block_entities"].as_object() {
-            for (name, states) in types {
-                let name: Arc<str> = Arc::from(name.as_str());
-                for id in ids(states) {
-                    entity_types.insert(BlockStateId(id), name.clone());
-                }
+        for (name, ids) in tables.block_entities {
+            let name: Arc<str> = Arc::from(name);
+            for id in ids {
+                entity_types.insert(BlockStateId(id), name.clone());
             }
         }
         Ok(Self {
-            rotate,
-            mirror,
-            full,
-            loot,
+            rotate: tables.rotate,
+            mirror: tables.mirror,
+            full: tables.full_block,
+            loot: tables
+                .loot_containers
+                .into_iter()
+                .map(BlockStateId)
+                .collect(),
             entity_types,
         })
     }
@@ -512,8 +489,18 @@ impl StructureResources {
 
 #[cfg(test)]
 mod tests {
-    use super::template_path;
+    use super::{StateTransforms, template_path};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn incomplete_transforms_fail_to_load() {
+        for table in [
+            r#"{"rotate":[[0, 0]],"mirror":[[0, 0]],"full_block":[true]}"#,
+            r#"{"rotate":[[0, 0, 0]],"mirror":[[0]],"full_block":[true]}"#,
+        ] {
+            assert!(StateTransforms::from_json(table, 1).is_err());
+        }
+    }
 
     #[test]
     fn template_paths_stay_inside_the_template_root() {
