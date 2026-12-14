@@ -8,7 +8,7 @@ pub(crate) mod runtime_environment;
 pub struct Startup {
     launch: LaunchArguments,
     options: game::Options,
-    #[cfg(not(target_os = "wasi"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     _capture: Option<horizon_mod_package::output::Capture>,
 }
 
@@ -50,15 +50,11 @@ pub fn prepare() -> Startup {
     let Some(options) = options else {
         std::process::exit(0);
     };
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    let capture = horizon_mod_package::holder::acquire(&launch);
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows, target_os = "wasi")))]
-    let capture = None;
     Startup {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        _capture: horizon_mod_package::holder::acquire(&launch),
         launch,
         options,
-        #[cfg(not(target_os = "wasi"))]
-        _capture: capture,
     }
 }
 
@@ -116,11 +112,9 @@ pub fn start<G>(
     // The startup spans count from here, before the allocator, hooks and languages are set up.
     let started = std::time::Instant::now();
     let _ = CODE_RUNTIME.set(code);
+    // Leave any output capture in startup until the game returns.
     let Startup {
-        launch,
-        options,
-        #[cfg(not(target_os = "wasi"))]
-        _capture,
+        launch, options, ..
     } = startup;
     runtime_environment::capture(&launch);
     horizon_threads::configure_allocator();

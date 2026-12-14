@@ -227,6 +227,20 @@ struct Entry {
     attrs: Vec<syn::Attribute>,
 }
 
+impl Entry {
+    // A browser host also compiles for wasm32. Every generated method must
+    // inherit its declaration's target gates, including read-only views.
+    fn gates(&self) -> impl Iterator<Item = &syn::Attribute> {
+        self.attrs.iter().filter(|a| a.path().is_ident("cfg"))
+    }
+
+    fn forwarder_signature(&self) -> proc_macro2::TokenStream {
+        let gates = self.gates();
+        let sig = &self.sig;
+        quote::quote!(#(#gates)* #sig)
+    }
+}
+
 /// One area file: its traits by tier.
 struct Area {
     stem: String,
@@ -448,7 +462,7 @@ pub(super) fn game_forwarders(root: &Path) -> Result<String, String> {
                 } else {
                     format!("self, {args}")
                 };
-                let sig = entry.sig.to_token_stream();
+                let sig = entry.forwarder_signature();
                 let call = if let Some(attr) =
                     entry.attrs.iter().find(|a| a.path().is_ident("published"))
                 {
@@ -562,11 +576,6 @@ pub(super) fn game_forwarders(root: &Path) -> Result<String, String> {
                         "mod_api::__private::check_access({name:?}, mod_api::__private::LoadAccess::{level});"
                     )
                 };
-                // A browser host compiles for wasm32 too. Mirror the trait's
-                // target gates so it implements only the methods that exist.
-                for gate in entry.attrs.iter().filter(|a| a.path().is_ident("cfg")) {
-                    writeln!(code, "{}", gate.to_token_stream()).unwrap();
-                }
                 code.push_str(&format!("{sig} {{ {access} {setup} {call} }}\n"));
             }
             code.push_str("}\n");
@@ -575,7 +584,7 @@ pub(super) fn game_forwarders(root: &Path) -> Result<String, String> {
                 writeln!(code,"#[deny(unconditional_recursion)] impl mod_api::prelude::{area_trait} for crate::game::equip_host::EquipHost<'_, '_> {{").unwrap();
                 for entry in entries {
                     let name = &entry.name;
-                    let sig = entry.sig.to_token_stream();
+                    let sig = entry.forwarder_signature();
                     if entry
                         .sig
                         .receiver()
@@ -950,10 +959,9 @@ fn handle_method(
             "{name}: a {receiver} helper returns Option, bool, CommandResult or Result, the value a host without a backend refuses"
         ));
     };
-    Ok(Some((
-        handle,
-        format!("{docs}pub {} {{ {body} }}\n", sig.to_token_stream()),
-    )))
+    let gates = entry.gates();
+    let sig = quote::quote!(#(#gates)* pub #sig);
+    Ok(Some((handle, format!("{docs}{sig} {{ {body} }}\n"))))
 }
 
 /// The unions, the handles' methods and the hidden backends' side of the host, and the goal view.
@@ -1069,8 +1077,6 @@ fn goal_view(
             signature_args(&entry.sig, &entry.name)?,
         );
         let refusal = refusal(&entry.sig, name)?;
-        let mut sig = entry.sig.clone();
-        sig.ident = syn::parse_str(name).map_err(|e| format!("{name}: {e}"))?;
         // Entity data answers the tick's view; everything else forwards to the real backend the
         // view carries.
         let entity_data = matches!(
@@ -1158,7 +1164,7 @@ fn goal_view(
         };
         impls.add(
             area.trait_name(*tier),
-            format!("{} {{ {body} }}\n", sig.to_token_stream()),
+            format!("{} {{ {body} }}\n", entry.forwarder_signature()),
         );
     }
     code.push_str(&impls.take());
@@ -1174,15 +1180,13 @@ fn goal_view(
     }
     for (area, entry) in host_methods {
         let name = entry.name.as_str();
-        let mut sig = entry.sig.clone();
-        sig.ident = syn::parse_str(name).map_err(|e| format!("{name}: {e}"))?;
         // A `&mut self` Host method cannot be called on the `&dyn Host` the context hands out,
         // so the view leaves it to the trait's panicking default: a goal cannot reach it (that
         // is the point).
-        if matches!(sig.inputs.first(), Some(FnArg::Receiver(r)) if r.mutability.is_some()) {
+        if matches!(entry.sig.inputs.first(), Some(FnArg::Receiver(r)) if r.mutability.is_some()) {
             continue;
         }
-        let args = signature_args(&sig, name)?;
+        let args = signature_args(&entry.sig, name)?;
         let body = if GOAL_VIEW_LOOKUPS.contains(&name) {
             format!("self.lookup_{name}({args})")
         } else {
@@ -1190,7 +1194,7 @@ fn goal_view(
         };
         impls.add(
             area.trait_name(Tier::Host),
-            format!("{} {{ {body} }}\n", sig.to_token_stream()),
+            format!("{} {{ {body} }}\n", entry.forwarder_signature()),
         );
     }
     code.push_str(&impls.take());
