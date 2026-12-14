@@ -10,6 +10,7 @@ use axum::{
     http::{HeaderValue, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
+    serve::ListenerExt,
 };
 use std::{env, path::PathBuf};
 use tokio::net::TcpListener;
@@ -185,6 +186,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hosts = site_hosts(port, origin.as_deref())?;
     let url = origin.unwrap_or_else(|| format!("http://localhost:{port}"));
     println!("Horizon ready at {url}/");
+    // ServeDir can send the headers before the first file read finishes.
+    // Don't hold a short body (or a proxied game packet) for a delayed ACK.
+    let listener = listener.tap_io(|socket| {
+        let _ = socket.set_nodelay(true);
+    });
     axum::serve(listener, router(root, hosts, bridge)).await?;
     Ok(())
 }

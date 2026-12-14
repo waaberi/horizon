@@ -16,6 +16,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
+    serve::ListenerExt,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -529,6 +530,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.origin
         );
     }
+    // WebSocket frames can carry a single small game packet.
+    let listener = listener.tap_io(|socket| {
+        let _ = socket.set_nodelay(true);
+    });
     axum::serve(listener, router(app)).await?;
     Ok(())
 }
