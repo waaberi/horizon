@@ -21,12 +21,12 @@ async function run({ module, memory, ids, connection, pack, index, canvas, power
   });
   const displayed = [];
   function display(pixels, width, stride) {
-    return new Promise(resolve => {
-      displayed.push(resolve);
-      // Chromium serializes ImageData's pixels even with its buffer in the
-      // transfer list. Transfer the typed array itself in both directions.
-      postMessage({ pixels, width, stride }, [pixels.buffer]);
-    });
+    const frame = Promise.withResolvers();
+    displayed.push(frame);
+    // Chromium serializes ImageData's pixels even with its buffer in the
+    // transfer list. Transfer the typed array itself in both directions.
+    postMessage({ pixels, width, stride }, [pixels.buffer]);
+    return frame.promise;
   }
   const gpu = await createGpu({
     memory, canvas, powerPreference, release: id => postMessage({ gpuRelease: id }),
@@ -37,7 +37,11 @@ async function run({ module, memory, ids, connection, pack, index, canvas, power
   if (canvas) {
     addEventListener('message', ({ data }) => {
       if (data.gpuRelease !== undefined) gpu.horizon_gpu.release(data.gpuRelease);
-      if (data.recycle) displayed.shift()(data.recycle);
+      if (data.recycle) {
+        const frame = displayed.shift();
+        if (data.error) frame.reject(new Error(data.error));
+        else frame.resolve(data.recycle);
+      }
     });
     const present = gpu.horizon_gpu.present;
     let previous;

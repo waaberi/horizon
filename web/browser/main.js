@@ -80,6 +80,8 @@ async function start() {
     throw new Error('WebGPU is unavailable. Check that your browser supports WebGPU and hardware acceleration is enabled.');
   }
   const { copy, powerPreference } = display;
+  const context = copy ? canvas.getContext('2d', { alpha: false }) : null;
+  if (copy && !context) throw new Error('Horizon could not open a canvas for frame copies.');
   const memory = new WebAssembly.Memory({ initial: 4096, maximum: 65536, shared: true });
   const ids = new Int32Array(new SharedArrayBuffer(4));
   // Horizon sizes several pools from this count. Up to three terrain jobs
@@ -126,15 +128,18 @@ async function start() {
       if (signal.aborted || data.horizonWindow) return;
       if (data.pixels) {
         const { pixels, width, stride } = data;
-        // The buffer includes WebGPU row padding. Clip it to this frame's
-        // actual width, including while an older frame is finishing a resize.
-        const image = new ImageData(pixels, stride);
-        if (canvas.width !== width) canvas.width = width;
-        if (canvas.height !== image.height) canvas.height = image.height;
-        // The page only writes this canvas. Let the browser accelerate it
-        // even when WebGPU presentation itself needed the readback path.
-        canvas.getContext('2d', { alpha: false }).putImageData(image, 0, 0);
-        worker.postMessage({ recycle: pixels }, [pixels.buffer]);
+        let error;
+        try {
+          // Clip the WebGPU row padding to this frame's actual width.
+          const image = new ImageData(pixels, stride);
+          if (canvas.width !== width) canvas.width = width;
+          if (canvas.height !== image.height) canvas.height = image.height;
+          context.putImageData(image, 0, 0);
+        } catch (cause) {
+          // Unblock presentation so the game can finish saving before exit.
+          error = cause?.message || 'Canvas presentation failed';
+        }
+        worker.postMessage({ recycle: pixels, error }, [pixels.buffer]);
       } else if (data.spawn) {
         // Rust already has a thread ID. A failed dispatch would strand its join.
         try {

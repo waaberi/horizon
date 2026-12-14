@@ -202,6 +202,15 @@ try {
   assert.ok(horizontal(moved, restored) < 0.5, 'Reload did not restore the saved position');
   await screenshot();
   assert.deepEqual(problems, []);
+  if (process.argv.includes('--copy')) {
+    // The worker waiting for this frame must still run the closing save.
+    await page.evaluate(() => {
+      CanvasRenderingContext2D.prototype.putImageData = () => { throw Error('Lost drawing surface'); };
+    });
+    await page.locator('#reload').waitFor({ timeout: 30000 });
+    assert.match(await page.locator('#status').textContent(), /Lost drawing surface/);
+    assert.ok(await page.evaluate(canLeave), 'The closing save never finished');
+  }
   console.log('Offline movement, audio, save, reload and screenshot download passed.');
 } catch (error) {
   if (process.env.KEEP) await page?.screenshot({ path: join(scratch, 'failed.png'), timeout: 5000 }).catch(() => {});
