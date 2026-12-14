@@ -34,7 +34,7 @@ async function readFile({ path, bytes, size }) {
 }
 
 async function open(database) {
-  if (!database) return [];
+  if (!database) return;
   // WASI doesn't offer native file locks. Hold the whole browser profile
   // exclusively until the game closes, including across same-origin tabs.
   await new Promise((resolve, reject) => {
@@ -52,9 +52,6 @@ async function open(database) {
     request.onerror = () => reject(request.error);
     request.onsuccess = () => resolve(request.result);
   });
-  // String keys hold metadata and the first page. Array keys sort after all
-  // strings. Leave large regions in IndexedDB until the game opens them.
-  return records(IDBKeyRange.upperBound([], true));
 }
 
 function changed(path, file, range) {
@@ -167,8 +164,13 @@ self.onmessage = async ({ data }) => {
     if (op === 'connect') return connect(data.port);
     if (op === 'mount') {
       if (data.multiplayer) sockets = (await import('./network.js')).network(data.memory);
-      const stored = await open(data.database);
-      const resources = await readAssets(progress => postMessage({ progress }), data.multiplayer);
+      await open(data.database);
+      // Read metadata and first pages while the pack downloads. String keys
+      // sort before the array keys that hold the rest of each file.
+      const [stored, resources] = await Promise.all([
+        db ? records(IDBKeyRange.upperBound([], true)) : [],
+        readAssets(progress => postMessage({ progress }), data.multiplayer),
+      ]);
       const { assets, pack } = resources;
       media = resources.media;
       const mounted = mount({

@@ -176,8 +176,10 @@ export async function readAssets(progress, multiplayer = false) {
   const manifest = await (await request('../resources.json')).json();
   const packed = manifest.reduce((sum, [, length, files]) => sum + (files ? 0 : length), 0);
   const size = multiplayer ? packed : manifest.reduce((sum, [, length]) => sum + length, 0);
-  const bytes = await readPack(packed, size, progress);
-  const storage = multiplayer ? { online: true } : await mediaCache(manifest);
+  const [bytes, storage] = await Promise.all([
+    readPack(packed, size, progress),
+    multiplayer ? { online: true } : mediaCache(manifest),
+  ]);
   storage.recent = recentFiles(group => group.release());
   const assets = [], pending = [], offline = [];
   let offset = 0, loaded = packed;
