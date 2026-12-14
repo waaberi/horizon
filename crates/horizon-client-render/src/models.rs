@@ -184,23 +184,9 @@ pub(crate) fn prepare_with_models(
     sprites: &mut Sprites,
     models: &crate::model_library::ParsedModels,
 ) -> Result<PreparedModels> {
-    let facts: std::collections::BTreeMap<String, Value> =
-        horizon_world::json_file::read(&root.prepared().join("model-states.json"))?;
-    let blocks: Vec<&str> = facts
-        .keys()
-        .filter(|name| registry.default_state(name).is_some())
-        .map(|name| name.strip_prefix("minecraft:").unwrap_or(name))
-        .collect();
     let mut catalog = {
         let _step = crate::spans::startup::step("core.bake_states");
-        StateModels::from_facts_with_models(
-            root.source(),
-            registry,
-            &blocks,
-            sprites,
-            &facts,
-            models,
-        )?
+        StateModels::load_with_models(root, registry, None, sprites, models)?
     };
     {
         let _step = crate::spans::startup::step("core.bake_standalone");

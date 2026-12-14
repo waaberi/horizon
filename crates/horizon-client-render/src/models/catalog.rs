@@ -21,10 +21,12 @@ use horizon_world::{
     chunk::BlockState,
     registry::{BlockRegistry, BlockStateId},
 };
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, value::RawValue};
+#[cfg(test)]
+use std::fs;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     sync::OnceLock,
 };
 
@@ -348,6 +350,14 @@ fn topmost(layers: Vec<Vec<Option<SelectedModels>>>) -> Vec<Option<(usize, Selec
     }
     picked
 }
+
+#[derive(Deserialize)]
+struct BlockModels {
+    #[serde(default)]
+    schema: Value,
+    states: Vec<Properties>,
+}
+
 impl StateModels {
     pub fn load(
         root: &crate::resource_source::ResourceRoot,
@@ -355,10 +365,42 @@ impl StateModels {
         blocks: &[&str],
         sprites: &mut Sprites,
     ) -> Result<Self> {
-        let facts: BTreeMap<String, Value> =
-            serde_json::from_slice(&fs::read(root.prepared().join("model-states.json"))?)?;
-        Self::from_facts(root.source(), registry, blocks, sprites, &facts)
+        Self::load_with_models(root, registry, Some(blocks), sprites, &Default::default())
     }
+
+    pub(super) fn load_with_models(
+        root: &crate::resource_source::ResourceRoot,
+        registry: &BlockRegistry,
+        blocks: Option<&[&str]>,
+        sprites: &mut Sprites,
+        models: &crate::model_library::ParsedModels,
+    ) -> Result<Self> {
+        // Index each block by its slice of the export. Decode its ordered
+        // states directly into the binder's maps and release them after binding.
+        let path = root.prepared().join("model-states.json");
+        let bytes = horizon_world::json_file::read_bytes(&path)?;
+        let facts: BTreeMap<String, &RawValue> = horizon_world::json_file::parse(&path, &bytes)?;
+        let all;
+        let blocks = match blocks {
+            Some(selected) => selected,
+            None => {
+                all = facts
+                    .keys()
+                    .filter(|name| registry.default_state(name).is_some())
+                    .map(|name| name.strip_prefix("minecraft:").unwrap_or(name))
+                    .collect::<Vec<_>>();
+                &all
+            }
+        };
+        Self::bake(root.source(), registry, blocks, sprites, models, |name| {
+            let raw = facts.get(name).ok_or("missing block model state schema")?;
+            Ok(horizon_world::json_file::parse(
+                &path,
+                raw.get().as_bytes(),
+            )?)
+        })
+    }
+
     /// Bind and bake models using an already parsed model-state document.
     pub fn from_facts(
         root: &crate::resource_source::ResourceSource,
@@ -367,22 +409,26 @@ impl StateModels {
         sprites: &mut Sprites,
         facts: &BTreeMap<String, Value>,
     ) -> Result<Self> {
-        Self::from_facts_with_models(
+        Self::bake(
             root,
             registry,
             blocks,
             sprites,
-            facts,
-            &crate::model_library::ParsedModels::default(),
+            &Default::default(),
+            |name| {
+                let block = facts.get(name).ok_or("missing block model state schema")?;
+                Ok(BlockModels::deserialize(block)?)
+            },
         )
     }
-    pub(crate) fn from_facts_with_models(
+
+    fn bake(
         root: &crate::resource_source::ResourceSource,
         registry: &BlockRegistry,
         blocks: &[&str],
         sprites: &mut Sprites,
-        facts: &BTreeMap<String, Value>,
         models: &crate::model_library::ParsedModels,
+        read: impl Fn(&str) -> Result<BlockModels>,
     ) -> Result<Self> {
         let mut choices = Vec::new();
         let mut states = vec![None; registry.len()];
@@ -399,8 +445,9 @@ impl StateModels {
             // Vanilla blocks come bare; content mods' blocks with their namespace.
             let (namespace, path) = block.split_once(':').unwrap_or(("minecraft", block));
             let name = format!("{namespace}:{path}");
-            let facts = facts.get(&name).ok_or("missing block model state schema")?;
-            let schema: PropertySchema = facts["schema"]
+            let facts = read(&name)?;
+            let schema: PropertySchema = facts
+                .schema
                 .as_object()
                 .ok_or("invalid model schema")?
                 .iter()
@@ -435,7 +482,7 @@ impl StateModels {
                     Ok((key.clone(), values))
                 })
                 .collect::<Result<_>>()?;
-            let possible: Vec<Properties> = serde_json::from_value(facts["states"].clone())?;
+            let possible = facts.states;
             // Vanilla's BlockStateModelLoader: a definition that does not
             // read or bind is logged and left out; with none left the block
             // gets no model, and the other blocks still load. A file several
