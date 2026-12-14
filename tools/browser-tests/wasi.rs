@@ -119,12 +119,12 @@ fn main() {
         wasi_files::download(Path::new("screenshots/test.png")).unwrap();
         // The offered image owns the bytes as they were at capture time.
         fs::write("screenshots/test.png", b"next image").unwrap();
-        // Simulate a tab closing mid-backup. Checkpoints of the world below
-        // must not publish an incomplete archive.
+        // A checkpoint while writing, then another after the writer fails
+        // and closes the file, must both leave the partial ZIP unpublished.
         fs::create_dir("backups").unwrap();
         let mut archive = fs::File::create_new(backup).unwrap();
         archive.write_all(b"partial").unwrap();
-        std::mem::forget(archive);
+        fs::File::open("backups").unwrap().sync_all().unwrap();
     }
     let original = Path::new("saves/Overworld ☁");
     let renamed = Path::new("saves/Renamed");

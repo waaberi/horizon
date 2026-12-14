@@ -244,16 +244,13 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
   function isBackup({ parent, name }) {
     return parent?.parent === game && parent.name === 'backups' && name.endsWith('.zip');
   }
-  function publish(file) {
-    file.staged = false;
-    save(file);
-  }
   function sync(fd) {
     const { file } = handle(fd);
     if (!file.staged) return flush();
     // The backup writer offers the download before syncing. Let it handle
     // an unsuccessful local copy without stopping the game.
-    publish(file);
+    file.staged = false;
+    save(file);
     return flush().catch(storageErrno);
   }
   const ops = {
@@ -317,10 +314,7 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     fd_close(fd) {
       const { file, rights } = handle(fd);
       fds.delete(fd);
-      if (file.opens && --file.opens === 0) {
-        if (file.staged) publish(file);
-        park(file);
-      }
+      if (file.opens && --file.opens === 0) park(file);
       if (sessions.get(file) === fd) {
         sessions.delete(file);
         // Another world can close while this save is still in IndexedDB.
