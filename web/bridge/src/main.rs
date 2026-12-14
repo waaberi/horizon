@@ -34,6 +34,7 @@ use tokio::{
 
 type Shared = Arc<App>;
 const SESSION_SECONDS: u64 = 8 * 3600;
+const BUSY: &str = "busy";
 // Renew the browser cookie on every visit. Minecraft tokens have their own
 // much shorter deadlines and are renewed on demand.
 const REMEMBER_SECONDS: u64 = 365 * 86400;
@@ -103,12 +104,27 @@ impl App {
         );
     }
 
+    // Capacity to resume a login is shared across players. The socket and
+    // pack handlers report their own per-session limits separately.
+    async fn reserve<T>(
+        &self,
+        headers: &HeaderMap,
+        reserve: impl Fn(&Session) -> Result<T, StatusCode>,
+    ) -> Result<T, StatusCode> {
+        self.with_session(headers, reserve)
+            .await
+            .map_err(|reason| match reason {
+                BUSY => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::UNAUTHORIZED,
+            })?
+    }
+
     // Use the session under the map lock for a short lookup or reservation.
     // Never hold that lock over storage, OAuth, DNS or a socket operation.
     async fn with_session<T>(
         &self,
         headers: &HeaderMap,
-        use_session: impl Fn(&Session) -> Result<T, &'static str>,
+        use_session: impl Fn(&Session) -> T,
     ) -> Result<T, &'static str> {
         let id = self.cookie(headers, "session").ok_or("expired")?;
         let cached = || {
@@ -119,14 +135,14 @@ impl App {
             Some(use_session(session))
         };
         if let Some(result) = cached() {
-            return result;
+            return Ok(result);
         }
         let store = self.store.as_ref().ok_or("expired")?;
         let _guard = store.lock(id).await;
         if let Some(result) = cached() {
-            return result;
+            return Ok(result);
         }
-        let _permit = self.sign_ins.try_acquire().map_err(|_| "busy")?;
+        let _permit = self.sign_ins.try_acquire().map_err(|_| BUSY)?;
         let account = store.resume(&self.provider, &self.http, id).await?;
         self.cache(id, account, true, use_session)
     }
@@ -136,7 +152,7 @@ impl App {
         id: &str,
         account: Account,
         remembered: bool,
-        use_session: impl FnOnce(&Session) -> Result<T, &'static str>,
+        use_session: impl FnOnce(&Session) -> T,
     ) -> Result<T, &'static str> {
         let mut sessions = self.sessions.lock().unwrap();
         let now = Instant::now();
@@ -151,7 +167,7 @@ impl App {
                 })
                 .min_by_key(|(_, s)| (s.expires > now, s.last_used))
                 .map(|(id, _)| id.clone())
-                .ok_or("busy")?;
+                .ok_or(BUSY)?;
             sessions.remove(&idle);
         }
         let expires = now + Duration::from_secs(SESSION_SECONDS.min(account.lifetime));
@@ -169,7 +185,7 @@ impl App {
         };
         let result = use_session(&session);
         sessions.insert(id.to_owned(), session);
-        result
+        Ok(result)
     }
 
     async fn forget(&self, headers: &HeaderMap) -> Result<(), &'static str> {
@@ -202,7 +218,7 @@ impl App {
                 return Redirect::to(&format!("/?error={reason}")).into_response();
             }
         }
-        if let Err(reason) = self.cache(&id, account, remembered, |_| Ok(())) {
+        if let Err(reason) = self.cache(&id, account, remembered, |_| ()) {
             if remembered && let Some(store) = &self.store {
                 let _ = store.forget(&id).await;
             }
@@ -216,7 +232,7 @@ impl App {
 
 async fn session(State(app): State<Shared>, headers: HeaderMap) -> Response {
     let player = app
-        .with_session(&headers, |s| Ok((s.player.name.clone(), s.remembered)))
+        .with_session(&headers, |s| (s.player.name.clone(), s.remembered))
         .await;
     let name = player.as_ref().ok().map(|(name, _)| name);
     let mut result = json!({ "name": name, "mode": app.provider.mode() });

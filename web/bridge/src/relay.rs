@@ -9,7 +9,7 @@ use axum::{
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use horizon_protocol::{
     adapter::ServerVersion,
@@ -131,28 +131,21 @@ pub async fn socket(
     headers: HeaderMap,
     Query(target): Query<Target>,
     upgrade: WebSocketUpgrade,
-) -> Response {
-    let reservation = app
-        .with_session(&headers, |session| {
-            let slot = Slot::take(&session.sockets, &app.extra_sockets).ok_or("busy")?;
+) -> std::result::Result<Response, StatusCode> {
+    let (account, mut slot) = app
+        .reserve(&headers, |session| {
+            let slot = Slot::take(&session.sockets, &app.extra_sockets)
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
             Ok((session.player.clone(), slot))
         })
-        .await;
-    let (account, mut slot) = match reservation {
-        Ok(socket) => socket,
-        Err("busy") => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
-    };
+        .await?;
     let address = (target.host, target.port);
     let (tcp, resolved) = tokio::select! {
-        _ = slot.logout.changed() => return StatusCode::UNAUTHORIZED.into_response(),
-        result = timeout(Duration::from_secs(8), app.servers.dial(&address)) => match result {
-            Ok(Ok(connection)) => connection,
-            Ok(Err(status)) => return status.into_response(),
-            Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
-        }
+        _ = slot.logout.changed() => return Err(StatusCode::UNAUTHORIZED),
+        result = timeout(Duration::from_secs(8), app.servers.dial(&address)) =>
+            result.map_err(|_| StatusCode::GATEWAY_TIMEOUT)??,
     };
-    upgrade
+    Ok(upgrade
         // Client writes are usually movement packets, while chunk data
         // travels in the other direction. Grow only for larger messages.
         .read_buffer_size(1024)
@@ -167,7 +160,7 @@ pub async fn socket(
                 _ = run(&mut ws, tcp, address, resolved, &account, &app.http, &mut slot) => (),
             }
             let _ = timeout(Duration::from_secs(1), ws.send(Message::Close(None))).await;
-        })
+        }))
 }
 
 async fn packet(ws: &mut WebSocket, limit: usize) -> Result<Bytes> {

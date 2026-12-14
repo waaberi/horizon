@@ -77,24 +77,19 @@ pub async fn download(
     url: String,
 ) -> Result<Response, StatusCode> {
     let (player, mut download) = app
-        .with_session(&browser, |s| {
+        .reserve(&browser, |s| {
             let sockets = s.sockets.borrow();
             let mut active = sockets.lock().unwrap();
             if active.games == 0 {
-                return Err("offline");
+                return Err(StatusCode::FORBIDDEN);
             }
             if active.downloading {
-                return Err("busy");
+                return Err(StatusCode::TOO_MANY_REQUESTS);
             }
             active.downloading = true;
             Ok((s.player.clone(), Download(s.sockets.subscribe())))
         })
-        .await
-        .map_err(|error| match error {
-            "busy" => StatusCode::TOO_MANY_REQUESTS,
-            "offline" => StatusCode::FORBIDDEN,
-            _ => StatusCode::UNAUTHORIZED,
-        })?;
+        .await?;
     let url = Url::parse(&url).map_err(|_| StatusCode::BAD_REQUEST)?;
     if !allowed(&url) {
         return Err(StatusCode::FORBIDDEN);
