@@ -3,7 +3,7 @@
 import { mount, PAGE } from './files.js';
 import { readAssets } from './resources.js';
 
-let invoke, persisted, sockets, db, releaseLock, timer, pending;
+let invoke, persisted, freeSpace, sockets, db, releaseLock, timer, pending;
 // A region commits sectors first, then its header. Keep short files inline
 // and store the tail in pages, so neither sync copies an entire large region.
 let dirty = new Map();
@@ -76,11 +76,20 @@ async function flush() {
   timer = undefined;
   while (pending) await pending;
   if (!dirty.size) return 0;
+  pending = commit().catch(async error => {
+    // Retry once with the newest writes after making room for the save.
+    if (error.name !== 'QuotaExceededError' || !await freeSpace()) throw error;
+    return commit();
+  }).finally(() => { pending = undefined; });
+  return pending;
+}
+
+function commit() {
   // Submit a rename, replacement and all its descendants in one transaction.
   // Synchronous structured clones snapshot bytes before the next syscall.
   const batch = dirty;
   dirty = new Map();
-  pending = new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const tx = db.transaction('files', 'readwrite', { durability: 'strict' });
     const files = tx.objectStore('files');
     tx.oncomplete = () => {
@@ -125,8 +134,7 @@ async function flush() {
       else if (newer.pages) for (const page of entry.pages) newer.pages.add(page);
     }
     throw error;
-  }).finally(() => { pending = undefined; });
-  return pending;
+  });
 }
 
 function connect(port) {
@@ -160,7 +168,9 @@ self.onmessage = async ({ data }) => {
     if (op === 'mount') {
       if (data.multiplayer) sockets = (await import('./network.js')).network(data.memory);
       const stored = await open(data.database);
-      const { assets, pack } = await readAssets(progress => postMessage({ progress }), data.multiplayer);
+      const resources = await readAssets(progress => postMessage({ progress }), data.multiplayer);
+      const { assets, pack } = resources;
+      freeSpace = resources.freeSpace;
       const mounted = mount({
         memory: data.memory, assets, stored, readFile, changed, flush,
         download: file => postMessage({ file }),

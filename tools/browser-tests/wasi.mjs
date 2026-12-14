@@ -17,13 +17,14 @@ try {
     join(import.meta.dirname, 'wasi.rs'), '-o', guest,
   ], { stdio: 'inherit' });
   const music = 'a'.repeat(64), unused = 'b'.repeat(64), retry = 'c'.repeat(64);
+  const mediaBytes = 4 << 20;
   const files = new Map([
     ['/resources.json', ['application/json', JSON.stringify([
       ['other', 3], [music + '.bin', 7, [['hit.ogg', 3], ['music.ogg', 4]]],
-      ['test', 5], [unused + '.bin', 4, [['unused.ogg', 4]]],
+      ['test', 5], [unused + '.bin', mediaBytes, [['unused.ogg', 4], ['long.ogg', mediaBytes - 4]]],
       [retry + '.bin', 4, [['retry.ogg', 4]]],
     ])]],
-    [`/media/${music}.bin`, ['application/octet-stream', 'hitsong']],
+    [`/media/${music}.bin`, ['application/octet-stream', 'hitsong', { 'Cache-Control': 'private, immutable' }]],
     [`/media/${retry}.bin`, ['application/octet-stream', 'sho']],
     ['/resources.bin', ['application/octet-stream', 'abcasse']],
     ['/guest.wasm', ['application/wasm', readFileSync(guest)]],
@@ -57,6 +58,12 @@ try {
     `]],
   ]);
   await withBrowser(files, async page => {
+    // The 4 MiB optional group and a 3 MiB write fit separately. The
+    // large run needs room for its own 20 MiB region exercise instead.
+    if (!process.argv.includes('--large')) {
+      const session = await page.context().newCDPSession(page);
+      await session.send('Storage.overrideQuotaForOrigin', { origin: 'https://localhost', quotaSize: 5 << 20 });
+    }
     await page.context().route('**/pack', route => {
       const request = route.request();
       if (request.method() !== 'POST') return route.abort();
@@ -73,7 +80,7 @@ try {
     });
     page.on('response', response => {
       if (response.url().endsWith(`/media/${retry}.bin`)) {
-        files.set(`/media/${retry}.bin`, ['application/octet-stream', 'full']);
+        files.set(`/media/${retry}.bin`, ['application/octet-stream', 'full', { 'Cache-Control': 'no-store' }]);
       }
     });
     const run = mode => page.evaluate(async ({ mode, large }) => {
@@ -136,7 +143,9 @@ try {
     await run('create');
     assert.deepEqual(tracks, [`/media/${music}.bin`, `/media/${retry}.bin`, `/media/${retry}.bin`]);
     tracks.length = 0;
-    files.set(`/media/${unused}.bin`, ['application/octet-stream', 'more']);
+    files.set(`/media/${unused}.bin`, [
+      'application/octet-stream', Buffer.alloc(mediaBytes, 'more'), { 'Cache-Control': 'private, immutable' },
+    ]);
     await page.reload();
     // Abort one real IndexedDB transaction after its writes have been queued.
     const worker = files.get('/wasi/worker.js');
@@ -154,8 +163,13 @@ try {
     await run('rename');
     files.set('/wasi/worker.js', worker);
     assert.deepEqual(tracks.sort(), [`/media/${music}.bin`, `/media/${unused}.bin`, `/media/${retry}.bin`]);
+    // Both groups must still be readable after reclaiming space for a save.
+    tracks.length = 0;
+    files.delete(`/media/${music}.bin`);
+    files.delete(`/media/${unused}.bin`);
     await page.reload();
     await run('resume');
+    assert.deepEqual(tracks, [`/media/${retry}.bin`]);
   });
   console.log('Browser WASI threads and save reload passed');
 } finally {

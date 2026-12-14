@@ -123,6 +123,10 @@ fn main() {
         assert_eq!(&bytes[524286..524290], b"data");
         assert_eq!(&bytes[1048572..], b"\0\0\0\0");
         assert!(!Path::new("/tmp/high").exists());
+        let mut save = fs::File::create(world.join("backup.dat")).unwrap();
+        save.write_all(&bytes.repeat(3)).unwrap();
+        save.sync_all().unwrap();
+        assert_eq!(fs::read("/resources/unused.ogg").unwrap(), b"more");
         if env::var_os("TEST_HIGH_POINTERS").is_some() {
             // Another descriptor still references this region. Force enough
             // closed files through the cache to evict older persisted tails.

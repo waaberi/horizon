@@ -22,6 +22,7 @@ export async function withBrowser(files, run, options = {}, contextOptions = {})
         headers: {
           'Cross-Origin-Opener-Policy': 'same-origin',
           'Cross-Origin-Embedder-Policy': 'require-corp',
+          ...file[2],
         },
       });
     });

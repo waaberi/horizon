@@ -263,8 +263,12 @@ without that encoding.
 Files under `/media/` have content hashes in their names and can use
 `Cache-Control: private, max-age=31536000, immutable`. Keep older hashes
 available to running games when replacing a build. Multiplayer fetches
-these sound groups and translations on demand. Singleplayer loads them
-before the host can be stopped.
+these sound groups and translations on demand. Singleplayer downloads
+missing groups before the host can be stopped. When storage is available,
+it keeps immutable groups in Cache Storage and reads them on first use.
+If a world save runs out of space, the game keeps the remaining offline
+sounds and translations in memory, drops its downloadable cache entries
+and retries the save once.
 
 The browser shares the downloaded `resources.bin` across the game workers.
 The client indexes the read-only mount once, so looking up a bundled texture

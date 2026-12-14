@@ -7,13 +7,32 @@ export async function request(url) {
   return check(url, await fetch(url));
 }
 
+const CORE = 'horizon-assets', MEDIA = 'horizon-media';
+
+// Cache Storage shares the origin's quota with world saves.
+async function discardAssetCaches() {
+  try {
+    // Deleting an entire cache leaves its entries charged to open handles
+    // until garbage collection. Delete entries before retrying the write.
+    const present = await caches.keys();
+    const drops = [];
+    for (const name of [MEDIA, CORE]) {
+      if (!present.includes(name)) continue;
+      const cache = await caches.open(name);
+      for (const key of await cache.keys()) drops.push(cache.delete(key));
+    }
+    return (await Promise.all(drops)).some(Boolean);
+  } catch {
+    return false;
+  }
+}
+
 // The pack and WASM exceed Chromium's ordinary HTTP cache entry limit.
-// Keep only these static files and revalidate them on every launch. Missing
-// storage or insufficient quota must never prevent the game from starting.
+// Revalidate both on every launch. The game must also work without storage.
 export async function asset(url) {
   let cache, saved;
   try {
-    cache = await caches.open('horizon-assets');
+    cache = await caches.open(CORE);
     saved = await cache.match(url);
   } catch {
     return request(url);
@@ -57,19 +76,59 @@ async function readPack(length, size, progress) {
   return bytes;
 }
 
-// Sound variants share a small download. Failed reads can be retried without
-// discarding the rest of the pack or interrupting other filesystem requests.
-function media(name, length, files, assets) {
+// The manifest names each group by its content hash. Listing the cache
+// once avoids opening hundreds of files (including every music track)
+// before the first frame. Unused versions can go away after an update.
+async function mediaCache(manifest) {
+  try {
+    const cache = await caches.open(MEDIA);
+    const current = new Set(manifest.filter(row => row[2]).map(row => row[0]));
+    const prefix = new URL('../media/', self.location).href;
+    const saved = new Set();
+    for (const key of await cache.keys()) {
+      if (!key.url.startsWith(prefix)) continue;
+      const name = key.url.slice(prefix.length);
+      if (current.has(name)) saved.add(name);
+      else cache.delete(key).catch(() => {});
+    }
+    return { cache, saved };
+  } catch {
+    return {};
+  }
+}
+
+// Sound variants share one read. A failure only resets this group.
+function media(name, length, files, assets, cache, saved) {
   if (!/^[a-f0-9]{64}\.(bin|json)$/.test(name)) throw new Error('Invalid asset manifest.');
   const url = '../media/' + name;
   let loading;
-  async function download() {
-    const response = check(url, await fetch(url, { signal: AbortSignal.timeout(30000) }));
+  async function load() {
+    if (saved) {
+      try {
+        const response = await cache.match(url);
+        const data = await response?.arrayBuffer();
+        if (data?.byteLength === length) return new Uint8Array(data);
+      } catch {
+        // A damaged or evicted entry can be downloaded again.
+      }
+    }
+    const response = check(url, await fetch(url, {
+      signal: AbortSignal.timeout(30000), cache: cache ? 'no-store' : 'default',
+    }));
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.length !== length) throw new Error('Incomplete asset download.');
+    const policy = response.headers.get('cache-control');
+    if (cache && /\bimmutable\b/i.test(policy) && !/\bno-store\b/i.test(policy)) {
+      try {
+        await cache.put(url, new Response(bytes));
+        saved = true;
+      } catch {
+        // Keep this group in memory if the cache is full.
+      }
+    }
     return bytes;
   }
-  const read = () => loading ??= download().catch(error => {
+  const read = () => loading ??= load().catch(error => {
     loading = null;
     throw error;
   });
@@ -80,7 +139,21 @@ function media(name, length, files, assets) {
     assets.push([path, { length: size, read: async () => (await read()).subarray(start, start + size) }]);
   }
   if (offset !== length) throw new Error('Invalid asset lengths.');
-  return read;
+  return {
+    read,
+    async preload() {
+      await read();
+      if (saved) loading = null;
+      return length;
+    },
+  };
+}
+
+async function processGroups(groups, action) {
+  async function run() {
+    for (let group; (group = groups.pop());) await action(group);
+  }
+  await Promise.all(Array.from({ length: Math.min(4, groups.length) }, run));
 }
 
 export async function readAssets(progress, multiplayer = false) {
@@ -88,25 +161,33 @@ export async function readAssets(progress, multiplayer = false) {
   const packed = manifest.reduce((sum, [, length, files]) => sum + (files ? 0 : length), 0);
   const size = multiplayer ? packed : manifest.reduce((sum, [, length]) => sum + length, 0);
   const bytes = await readPack(packed, size, progress);
-  const assets = [], pending = [];
-  let offset = 0;
+  const { cache, saved } = multiplayer ? {} : await mediaCache(manifest);
+  const assets = [], pending = [], offline = [];
+  let offset = 0, loaded = packed;
   for (const [name, length, files] of manifest) {
     if (files) {
-      const read = media(name, length, files, assets);
-      if (!multiplayer) pending.push(read);
+      const local = saved?.has(name);
+      const group = media(name, length, files, assets, cache, local);
+      if (multiplayer) continue;
+      offline.push(group);
+      if (local) loaded += length;
+      else pending.push(group);
     } else {
       assets.push([name, bytes.subarray(offset, offset + length)]);
       offset += length;
     }
   }
-  // A singleplayer world must keep working after the static host goes away.
-  async function preload() {
-    for (let read; (read = pending.pop());) {
-      const data = await read();
-      offset += data.length;
-      progress({ loaded: offset, size });
-    }
+  // Singleplayer must keep working even after the static host goes away.
+  if (loaded > packed) progress({ loaded, size });
+  await processGroups(pending, async group => {
+    const length = await group.preload();
+    loaded += length;
+    progress({ loaded, size });
+  });
+  async function freeSpace() {
+    // Keep offline media usable even if a save needs its disk space.
+    await processGroups(offline, group => group.read().catch(() => {}));
+    return discardAssetCaches();
   }
-  await Promise.all(Array.from({ length: Math.min(4, pending.length) }, preload));
-  return { assets, pack: bytes.buffer };
+  return { assets, pack: bytes.buffer, freeSpace };
 }
