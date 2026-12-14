@@ -178,7 +178,7 @@ fn create_sibling(path: &Path, kind: &str, private: bool) -> io::Result<(PathBuf
     loop {
         let sibling = path.with_file_name(format!(
             ".{name}.{}.{}.{kind}",
-            std::process::id(),
+            horizon_core::process_id(),
             ATTEMPTS.fetch_add(1, Ordering::Relaxed)
         ));
         match options.open(&sibling) {
