@@ -115,11 +115,15 @@ impl Site {
         }
     }
 
+    fn post(&self, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .post(format!("{}{path}", self.origin))
+            .header("origin", &self.origin)
+    }
+
     async fn start_login(&self) -> (String, reqwest::Url) {
         let response = self
-            .client
-            .post(format!("{}/login", self.origin))
-            .header("origin", &self.origin)
+            .post("/login")
             .form(&[("name", "Alex")])
             .send()
             .await
@@ -136,9 +140,7 @@ impl Site {
     }
 
     async fn enter(&self, invite: &str) -> reqwest::Response {
-        self.client
-            .post(format!("{}/login", self.origin))
-            .header("origin", &self.origin)
+        self.post("/login")
             .form(&[("invite", invite), ("name", "Other")])
             .send()
             .await
@@ -178,9 +180,7 @@ impl Site {
 
     async fn sign_out(&self, session: &str) {
         let response = self
-            .client
-            .post(format!("{}/logout", self.origin))
-            .header("origin", &self.origin)
+            .post("/logout")
             .header("cookie", session)
             .send()
             .await
@@ -712,9 +712,7 @@ async fn device_sign_in_is_private_to_the_initiator_and_cancellable() {
     assert!(site.profile("").await.get("device").is_none());
     site.sign_out(&flow).await;
     let after = site
-        .client
-        .post(format!("{}/device", site.origin))
-        .header("origin", &site.origin)
+        .post("/device")
         .header("cookie", flow)
         .send()
         .await
@@ -772,13 +770,7 @@ async fn personal_browser_renews_after_restart_and_sign_out_forgets_the_account(
     let flow = cookie(&site.enter("").await);
     assert_eq!(site.profile(&flow).await["device"]["code"], "TEST-CODE");
     assert!(site.profile("").await.get("device").is_none());
-    let finish = || {
-        site.client
-            .post(format!("{}/device", site.origin))
-            .header("origin", &site.origin)
-            .header("cookie", &flow)
-            .send()
-    };
+    let finish = || site.post("/device").header("cookie", &flow).send();
     let mut response = finish().await.unwrap();
     if response.status() == StatusCode::OK {
         let wait = response.json::<Value>().await.unwrap()["wait"]
@@ -873,13 +865,7 @@ async fn a_game_link_opens_one_browser_session_and_cannot_be_replayed() {
     let (provider, key) = launched("Alex");
     let (fixture, _) = mock_identity_services(true);
     let site = Site::start(provider, fixture, 25565).await;
-    let enter = |key: &str| {
-        site.client
-            .post(format!("{}/login", site.origin))
-            .header("origin", &site.origin)
-            .form(&[("launch", key)])
-            .send()
-    };
+    let enter = |key: &str| site.post("/login").form(&[("launch", key)]).send();
     assert_eq!(
         enter("wrong").await.unwrap().headers()["location"],
         "/?error=expired"
@@ -899,9 +885,7 @@ async fn the_launcher_profile_must_match_the_service_profile() {
     let (fixture, _) = mock_identity_services(true);
     let site = Site::start(provider, fixture, 25565).await;
     let response = site
-        .client
-        .post(format!("{}/login", site.origin))
-        .header("origin", &site.origin)
+        .post("/login")
         .form(&[("launch", key)])
         .send()
         .await
@@ -1202,9 +1186,7 @@ async fn server_packs_require_a_connected_player_and_fetch_only_public_zip_files
     .await;
     let cookie = site.sign_in().await;
     let request = |url: &str| {
-        site.client
-            .post(format!("{}/pack", site.origin))
-            .header("origin", &site.origin)
+        site.post("/pack")
             .header("cookie", &cookie)
             .body(url.to_owned())
     };
