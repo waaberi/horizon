@@ -318,6 +318,11 @@ struct Inbox {
     read: Vec<usize>,
     adopt: Vec<Adopted>,
 }
+impl Inbox {
+    fn is_empty(&self) -> bool {
+        self.serve.is_empty() && self.read.is_empty() && self.adopt.is_empty()
+    }
+}
 
 /// One network thread, as the others see it.
 pub(super) struct Worker {
@@ -327,10 +332,14 @@ pub(super) struct Worker {
     load: AtomicUsize,
 }
 impl Worker {
+    fn inbox(&self) -> MutexGuard<'_, Inbox> {
+        self.inbox.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Change the inbox: whether the thread needs waking for it (it was empty).
     fn post(&self, f: impl FnOnce(&mut Inbox)) -> bool {
-        let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
-        let empty = inbox.serve.is_empty() && inbox.read.is_empty() && inbox.adopt.is_empty();
+        let mut inbox = self.inbox();
+        let empty = inbox.is_empty();
         f(&mut inbox);
         empty
     }
@@ -416,9 +425,8 @@ pub(super) fn adopt(
 
 fn run(poll: Poll, worker: &Arc<Worker>) {
     #[cfg(not(target_os = "wasi"))]
-    let mut poll = poll;
-    #[cfg(not(target_os = "wasi"))]
-    let mut events = Events::with_capacity(1024);
+    let (mut poll, mut events) = (poll, Events::with_capacity(1024));
+    let mut inbox = Inbox::default();
     let mut conns: Vec<Option<Conn>> = Vec::new();
     let mut free: Vec<usize> = Vec::new();
     let mut touched: Vec<usize> = Vec::new();
@@ -429,12 +437,10 @@ fn run(poll: Poll, worker: &Arc<Worker>) {
         // The browser's integrated player only uses the in-memory pipe. WASI
         // lacks mio::Waker, so wait directly on the same inbox the pipe fills.
         #[cfg(target_os = "wasi")]
-        {
-            let inbox = worker.inbox.lock().unwrap_or_else(PoisonError::into_inner);
-            drop(worker.waker.wait_timeout_while(inbox, wait, |i| {
-                i.serve.is_empty() && i.read.is_empty() && i.adopt.is_empty()
-            }));
-        }
+        let (mut pending, _) = worker
+            .waker
+            .wait_timeout_while(worker.inbox(), wait, |i| i.is_empty())
+            .unwrap_or_else(PoisonError::into_inner);
         #[cfg(not(target_os = "wasi"))]
         if let Err(e) = poll.poll(&mut events, Some(wait))
             && e.kind() != ErrorKind::Interrupted
@@ -457,9 +463,13 @@ fn run(poll: Poll, worker: &Arc<Worker>) {
             }
             touched.push(i);
         }
-        let inbox =
-            std::mem::take(&mut *worker.inbox.lock().unwrap_or_else(PoisonError::into_inner));
-        for adopted in inbox.adopt {
+        #[cfg(not(target_os = "wasi"))]
+        let mut pending = worker.inbox();
+        // Return the previous batch's empty vectors for the next wake. Never
+        // hold the inbox lock while serving a connection that can post to it.
+        std::mem::swap(&mut *pending, &mut inbox);
+        drop(pending);
+        for adopted in inbox.adopt.drain(..) {
             let i = free.pop().unwrap_or(conns.len());
             if i == conns.len() {
                 conns.push(None);
@@ -475,13 +485,13 @@ fn run(poll: Poll, worker: &Arc<Worker>) {
                 Err(()) => free.push(i),
             }
         }
-        for i in inbox.read {
+        for i in inbox.read.drain(..) {
             if let Some(Some(c)) = conns.get_mut(i) {
                 c.memory_ready(now);
                 touched.push(i);
             }
         }
-        for i in inbox.serve {
+        for i in inbox.serve.drain(..) {
             if let Some(Some(c)) = conns.get_mut(i) {
                 c.serve(now);
                 touched.push(i);
@@ -495,6 +505,7 @@ fn run(poll: Poll, worker: &Arc<Worker>) {
                 if conns.iter().all(Option::is_none) {
                     conns = Vec::new();
                     free = Vec::new();
+                    inbox = Inbox::default();
                 }
                 horizon_threads::release_free_memory();
             }
