@@ -14952,11 +14952,10 @@ impl Renderer {
                 self.screenshot_halvings = 0;
                 let reader = screenshot_readback::Reader {
                     device: self.device.clone(),
-                    config: self.config.clone(),
+                    size: request.readback_size(&self.config),
+                    format: self.config.format,
                 };
-                // GPU objects cannot leave the WebGPU worker. Read back here
-                // with JSPI, then the normal encoder can save on a CPU worker.
-                if request.background && !cfg!(target_os = "wasi") {
+                if request.background {
                     if let Err(error) =
                         self.screenshot_readbacks
                             .start(reader, request, buffer, hdr_readback)
@@ -15394,7 +15393,8 @@ fn scaled_screenshot_factor(
 fn padded_row(width: u32) -> u32 {
     (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
-/// Encodes the copy of `texture`'s `size` pixels into a mappable buffer.
+/// Copy the central `size` pixels of `texture` into a mappable buffer. A world
+/// icon only needs the centre square. Other captures copy the whole frame.
 pub(crate) fn copy_frame(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
@@ -15417,8 +15417,11 @@ fn copy_frame_into(
     buffer: &wgpu::Buffer,
     [width, height]: [u32; 2],
 ) {
+    let mut source = texture.as_image_copy();
+    source.origin.x = (texture.width() - width) / 2;
+    source.origin.y = (texture.height() - height) / 2;
     encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
+        source,
         wgpu::TexelCopyBufferInfo {
             buffer,
             layout: wgpu::TexelCopyBufferLayout {
@@ -15448,42 +15451,6 @@ fn hdr10_to_rgb16(pixels: &[[u8; 4]]) -> Vec<u8> {
         for shift in [0, 10, 20] {
             let c = (v >> shift & 0x3ff) as u16;
             out.extend_from_slice(&(c << 6 | c >> 4).to_be_bytes());
-        }
-    }
-    out
-}
-/// Centre-crop the frame to a square and average it down to `size`.
-pub(crate) fn square_downscale(pixels: &[u8], width: u32, height: u32, size: [u32; 2]) -> Vec<u8> {
-    let (side, cx, cy) = if width > height {
-        (height, (width - height) / 2, 0)
-    } else {
-        (width, 0, (height - width) / 2)
-    };
-    let [tw, th] = size;
-    let mut out = vec![0u8; (tw * th * 4) as usize];
-    for ty in 0..th {
-        let y0 = cy + ty * side / th;
-        let y1 = cy + (ty + 1) * side / th;
-        for tx in 0..tw {
-            let x0 = cx + tx * side / tw;
-            let x1 = cx + (tx + 1) * side / tw;
-            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let p = ((y * width + x) * 4) as usize;
-                    r += u32::from(pixels[p]);
-                    g += u32::from(pixels[p + 1]);
-                    b += u32::from(pixels[p + 2]);
-                }
-            }
-            let count = (x1 - x0) * (y1 - y0);
-            let o = ((ty * tw + tx) * 4) as usize;
-            out[o..o + 4].copy_from_slice(&[
-                (r / count) as u8,
-                (g / count) as u8,
-                (b / count) as u8,
-                255,
-            ]);
         }
     }
     out

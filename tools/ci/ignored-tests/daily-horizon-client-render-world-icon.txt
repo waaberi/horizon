@@ -1,0 +1,1 @@
+horizon-client-render gfx::readback::tests::world_icon_averages_the_centre_square_of_a_bgra_frame lib daily slow

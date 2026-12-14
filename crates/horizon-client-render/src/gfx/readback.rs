@@ -290,6 +290,51 @@ mod tests {
         pixels[last..last + 4].to_vec()
     }
 
+    #[test]
+    #[ignore = "daily"]
+    fn world_icon_averages_the_centre_square_of_a_bgra_frame() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let frame = texture(
+            &device,
+            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        );
+        // The centre of a 70x3 frame is columns 33..36. The GPU pads each row.
+        let pixels: Vec<u8> = (0..3u8)
+            .flat_map(|y| (0..70u8).flat_map(move |x| [2 * x, 4 * y, 7, 0]))
+            .collect();
+        queue.write_texture(
+            frame.as_image_copy(),
+            &pixels,
+            wgpu::TexelCopyBufferLayout {
+                bytes_per_row: Some(70 * 4),
+                ..Default::default()
+            },
+            frame.size(),
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let buffer = crate::gfx::copy_frame(&device, &mut encoder, &frame, [3, 3]);
+        queue.submit([encoder.finish()]);
+        let reader = crate::gfx::screenshot_readback::Reader {
+            device,
+            size: [3, 3],
+            format: F,
+        };
+        let request = crate::gfx::ScreenshotRequest {
+            path: "icon.png".into(),
+            size: Some([2, 2]),
+            scaled: false,
+            background: true,
+        };
+        let mut shot = reader.read_screenshot(&request, &buffer, None).unwrap();
+        assert_eq!(
+            shot.image_mut().rgba,
+            [7, 0, 66, 255, 7, 0, 69, 255, 7, 6, 66, 255, 7, 6, 69, 255]
+        );
+    }
+
     /// The renderer's screenshot path on a surface like OpenGL's (#3510): the
     /// frame is drawn into `target`, read back with `copy_frame` and drawn on
     /// the swapchain, with no validation error (the copy used to need the

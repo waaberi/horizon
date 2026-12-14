@@ -1,15 +1,54 @@
-//! Screenshot GPU waits happen on a worker; the owning thread receives mutable pixels.
+//! Background screenshots return mutable pixels to the owning thread after mapping.
 use super::screenshot::{HdrScreenshot, PendingScreenshot};
-use super::{Result, ScreenshotRequest, hdr10_to_rgb16, padded_row, square_downscale};
+use super::{Result, ScreenshotRequest, hdr10_to_rgb16, padded_row};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+impl ScreenshotRequest {
+    pub(super) fn readback_size(&self, config: &wgpu::SurfaceConfiguration) -> [u32; 2] {
+        if self.size.is_some() {
+            [config.width.min(config.height); 2]
+        } else {
+            [config.width, config.height]
+        }
+    }
+}
+
+/// Average the mapped centre square directly into the world icon. Each cell
+/// takes the same integer bounds as the crop of the original frame. In a
+/// window smaller than the icon, repeat the nearest available source pixel.
+fn world_icon(data: &[u8], side: u32, [width, height]: [u32; 2]) -> Vec<[u8; 4]> {
+    let stride = padded_row(side) as usize;
+    let mut out = Vec::with_capacity((width * height) as usize);
+    for y in 0..height {
+        let y0 = y * side / height;
+        let y1 = ((y + 1) * side / height).max(y0 + 1);
+        for x in 0..width {
+            let x0 = x * side / width;
+            let x1 = ((x + 1) * side / width).max(x0 + 1);
+            let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
+            for row in y0..y1 {
+                let start = row as usize * stride;
+                let cells = &data[start + 4 * x0 as usize..start + 4 * x1 as usize];
+                for &[pr, pg, pb, _] in cells.as_chunks::<4>().0 {
+                    r += u32::from(pr);
+                    g += u32::from(pg);
+                    b += u32::from(pb);
+                }
+            }
+            let count = (x1 - x0) * (y1 - y0);
+            out.push([(r / count) as u8, (g / count) as u8, (b / count) as u8, 255]);
+        }
+    }
+    out
+}
 
 pub(super) struct Reader {
     pub device: wgpu::Device,
-    pub config: wgpu::SurfaceConfiguration,
+    pub size: [u32; 2],
+    pub format: wgpu::TextureFormat,
 }
 impl Reader {
-    /// The pixels `copy_frame` read back into `buffer`, 4 bytes each, row after row.
-    fn read_frame(&self, buffer: &wgpu::Buffer) -> Result<Vec<[u8; 4]>> {
+    fn map(&self, buffer: &wgpu::Buffer) -> Result<()> {
         let (sender, receiver) = std::sync::mpsc::channel();
         buffer.map_async(wgpu::MapMode::Read, .., move |r| {
             let _ = sender.send(r);
@@ -21,61 +60,72 @@ impl Reader {
             .recv()
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
-        let (width, height, row) = (
-            self.config.width as usize,
-            self.config.height as usize,
-            padded_row(self.config.width) as usize,
-        );
-        let mut pixels = Vec::with_capacity(width * height);
-        {
+        Ok(())
+    }
+
+    fn mapped_pixels(&self, buffer: &wgpu::Buffer, icon: Option<[u32; 2]>) -> Result<Vec<[u8; 4]>> {
+        let [width, height] = self.size;
+        let pixels = {
             let data = buffer.get_mapped_range(..).map_err(|e| e.to_string())?;
-            for y in 0..height {
-                pixels.extend_from_slice(data[y * row..y * row + width * 4].as_chunks::<4>().0);
+            if let Some(size) = icon {
+                world_icon(&data, width, size)
+            } else {
+                let mut pixels = Vec::with_capacity((width * height) as usize);
+                for row in data.chunks_exact(padded_row(width) as usize) {
+                    pixels.extend_from_slice(row[..width as usize * 4].as_chunks::<4>().0);
+                }
+                pixels
             }
-        }
+        };
         buffer.unmap();
         Ok(pixels)
     }
+
     pub(super) fn read_screenshot(
         &self,
         request: &ScreenshotRequest,
         buffer: &wgpu::Buffer,
         hdr_buffer: Option<&wgpu::Buffer>,
     ) -> Result<PendingScreenshot> {
-        let bgra = matches!(
-            self.config.format.remove_srgb_suffix(),
-            wgpu::TextureFormat::Bgra8Unorm
-        );
-        let mut pixels = Vec::with_capacity((self.config.width * self.config.height * 4) as usize);
-        for px in self.read_frame(buffer)? {
-            let (r, b) = if bgra { (px[2], px[0]) } else { (px[0], px[2]) };
-            pixels.extend_from_slice(&[r, px[1], b, 255]);
+        self.map(buffer)?;
+        self.finish_screenshot(request, buffer, hdr_buffer)
+    }
+
+    fn finish_screenshot(
+        &self,
+        request: &ScreenshotRequest,
+        buffer: &wgpu::Buffer,
+        hdr_buffer: Option<&wgpu::Buffer>,
+    ) -> Result<PendingScreenshot> {
+        let [width, height] = request.size.unwrap_or(self.size);
+        let mut pixels = self.mapped_pixels(buffer, request.size)?;
+        let bgra = self.format.remove_srgb_suffix() == wgpu::TextureFormat::Bgra8Unorm;
+        for px in &mut pixels {
+            if bgra {
+                px.swap(0, 2);
+            }
+            px[3] = 255;
         }
-        // NativeImage.resizeSubRectTo on takeAutoScreenshot's grab: the icon
-        // is the frame's centre square averaged down to its size.
-        let (width, height, pixels) = match request.size {
-            Some(size) => (
-                size[0],
-                size[1],
-                square_downscale(&pixels, self.config.width, self.config.height, size),
-            ),
-            None => (self.config.width, self.config.height, pixels),
-        };
-        let hdr = hdr_buffer.and_then(|buffer| match self.read_frame(buffer) {
-            Ok(pixels) => Some(HdrScreenshot {
-                size: [self.config.width, self.config.height],
-                pixels: hdr10_to_rgb16(&pixels),
-            }),
-            Err(e) => {
-                log::warn!("Horizon renderer: HDR screenshot readback: {e}");
-                None
+        let hdr = hdr_buffer.and_then(|buffer| {
+            match self
+                .map(buffer)
+                .and_then(|()| self.mapped_pixels(buffer, None))
+            {
+                Ok(pixels) => Some(HdrScreenshot {
+                    size: self.size,
+                    pixels: hdr10_to_rgb16(&pixels),
+                }),
+                Err(e) => {
+                    log::warn!("Horizon renderer: HDR screenshot readback: {e}");
+                    None
+                }
             }
         });
         Ok(PendingScreenshot {
             path: request.path.clone(),
             background: request.background,
             no_replace: false,
-            image: mod_api::ScreenshotImage::new(width, height, pixels),
+            image: mod_api::ScreenshotImage::new(width, height, pixels.into_flattened()),
             hdr,
         })
     }
@@ -102,6 +152,22 @@ impl Readbacks {
         hdr: Option<wgpu::Buffer>,
     ) -> Result<()> {
         let (sender, receiver) = mpsc::channel();
+        if reader.device.adapter_info().backend == wgpu::Backend::BrowserWebGpu {
+            // The WebGPU device belongs to the rendering worker. Its normal
+            // submit/poll loop delivers this callback once the copy is ready.
+            buffer
+                .clone()
+                .map_async(wgpu::MapMode::Read, .., move |result| {
+                    let outcome = result.map_err(|e| e.to_string()).and_then(|()| {
+                        reader
+                            .finish_screenshot(&request, &buffer, hdr.as_ref())
+                            .map_err(|e| e.to_string())
+                    });
+                    let _ = sender.send(outcome);
+                });
+            self.0.push(receiver);
+            return Ok(());
+        }
         let worker = std::thread::Builder::new()
             .name("Screenshot readback".into())
             .spawn(move || {
@@ -151,6 +217,13 @@ impl Drop for Readbacks {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_window_smaller_than_the_icon_repeats_pixels() {
+        let mut row = [0; 256];
+        row[..4].copy_from_slice(&[10, 20, 30, 255]);
+        assert_eq!(world_icon(&row, 1, [2, 2]), [[10, 20, 30, 255]; 4]);
+    }
 
     #[test]
     #[ignore = "daily"]
@@ -204,17 +277,8 @@ mod tests {
             .start(
                 Reader {
                     device,
-                    config: wgpu::SurfaceConfiguration {
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                        format: wgpu::TextureFormat::Bgra8Unorm,
-                        width: w,
-                        height: h,
-                        present_mode: wgpu::PresentMode::Immediate,
-                        desired_maximum_frame_latency: 2,
-                        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
-                        view_formats: vec![],
-                        color_space: wgpu::SurfaceColorSpace::default(),
-                    },
+                    format: wgpu::TextureFormat::Bgra8Unorm,
+                    size: [w, h],
                 },
                 request,
                 buffer,

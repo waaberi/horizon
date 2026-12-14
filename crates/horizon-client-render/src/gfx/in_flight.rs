@@ -107,7 +107,7 @@ impl Renderer {
         // The copy and PNG writer both assume 8-bit pixels; a float surface would make
         // the row stride too small for the copy and abort in validation.
         if self.config.format.block_copy_size(None) == Some(4) {
-            let size = [self.config.width, self.config.height];
+            let size = request.readback_size(&self.config);
             let texture = self.sdr_capture_source(encoder, texture, request.size.is_some());
             Some((request, copy_frame(&self.device, encoder, &texture, size)))
         } else {
