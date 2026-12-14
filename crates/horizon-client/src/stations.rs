@@ -16,7 +16,7 @@ mod grindstone_part_tests;
 mod models;
 pub use models::{AnvilResult, EnchantmentRow};
 use serde_json::Value;
-use std::{collections::HashSet, fs, path::Path, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 /// Everything the workstation menus read, loaded once with the resources.
 #[derive(Clone)]
@@ -816,31 +816,15 @@ impl StationRecipes {
                 ParsedStationRecipe::Stonecutting(_) => {}
             }
         }
-        let mut trim_materials = Vec::new();
-        let mut tm: Vec<_> = fs::read_dir(root.join("data/minecraft/trim_material"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        tm.sort();
-        for p in tm {
-            if let Ok(bytes) = fs::read(&p)
-                && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
-            {
-                let id = format!(
-                    "minecraft:{}",
-                    p.file_stem().and_then(|s| s.to_str()).unwrap_or("")
-                );
-                trim_materials.push((
-                    id,
-                    v["description"]["translate"]
+        let trim_materials =
+            crate::json_folder::direct_values(&root.join("data/minecraft/trim_material"))
+                .map(|(name, value)| {
+                    let key = value["description"]["translate"]
                         .as_str()
-                        .unwrap_or("")
-                        .to_owned(),
-                ));
-            }
-        }
+                        .unwrap_or_default();
+                    (format!("minecraft:{name}"), key.to_owned())
+                })
+                .collect();
         let added = |key| {
             sources
                 .property_additions
@@ -1098,6 +1082,7 @@ mod tests {
     use super::*;
     use crate::enchant::tests::{sample, sample_items};
     use horizon_core::nbt::Tag;
+    use std::fs;
 
     /// The loop a menu under test runs in: no mods, so every part keeps vanilla's answer.
     fn context() -> &'static LoopContext {

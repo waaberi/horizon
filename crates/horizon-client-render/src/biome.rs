@@ -334,7 +334,9 @@ pub fn identifier_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// `worldgen/biomes.json` bundle (id to file text), in registry order; none when the root has
 /// no bundle. A file that does not parse is warned and left out.
 pub fn mod_biome_files(prepared: &std::path::Path) -> Vec<(String, Value)> {
-    let Ok(bytes) = std::fs::read(prepared.join("worldgen/biomes.json")) else {
+    let Ok(bytes) =
+        horizon_core::prepared_files::read_source(&prepared.join("worldgen/biomes.json"))
+    else {
         return Vec::new();
     };
     let bundle: BTreeMap<String, Value> = serde_json::from_slice(&bytes).unwrap_or_else(|e| {

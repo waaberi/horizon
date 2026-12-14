@@ -205,9 +205,12 @@ pub fn direct_names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// The loose environment tables use the file stem as the id and skip unreadable files.
+/// Direct children in filename order, using the file stem as the id and skipping
+/// unreadable files.
 pub fn direct_values(dir: &Path) -> impl Iterator<Item = (String, serde_json::Value)> + use<> {
-    children(dir).into_iter().filter_map(|path| {
+    let mut paths = children(dir);
+    paths.sort_unstable();
+    paths.into_iter().filter_map(|path| {
         let name = path.file_stem()?.to_str()?.to_owned();
         Some((name, crate::json_file::read(&path).ok()?))
     })

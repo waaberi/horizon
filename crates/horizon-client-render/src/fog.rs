@@ -21,19 +21,21 @@ pub struct FogTables {
 }
 impl FogTables {
     pub fn load(root: &Path, biomes: &Biomes) -> Self {
+        #[derive(serde::Deserialize)]
+        struct Biome {
+            attributes: serde_json::Value,
+        }
+
         let mut water_fog_end = vec![1.0; biomes.list.len()];
         for (name, &id) in &biomes.index {
             let path = root.join(format!(
                 "data/minecraft/worldgen/biome/{}.json",
                 name.trim_start_matches("minecraft:")
             ));
-            let Ok(bytes) = std::fs::read(path) else {
+            let Ok(biome) = horizon_world::json_file::read::<Biome>(&path) else {
                 continue;
             };
-            let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                continue;
-            };
-            let v = &json["attributes"]["minecraft:visual/water_fog_end_distance"];
+            let v = &biome.attributes["minecraft:visual/water_fog_end_distance"];
             if v["modifier"].as_str() == Some("multiply")
                 && let (Some(f), Some(slot)) =
                     (v["argument"].as_f64(), water_fog_end.get_mut(id as usize))
