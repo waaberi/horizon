@@ -14,12 +14,14 @@ export function attachKeyboard(canvas, on, focused, input) {
   let shortcuts = { plain: ['Escape'], combinable: [], control: [] };
   let requested, denied = false;
 
-  function boundModifier(name) {
-    return shortcuts.combinable.some(code => code.startsWith(name) && held.has(code));
+  function playCombo(modifier, code) {
+    return shortcuts.combinable.includes(code) &&
+      shortcuts.combinable.some(key => key.startsWith(modifier) && held.has(key));
   }
   function controlAction(code) {
-    return shortcuts.control.includes(code) ||
-      (boundModifier('Control') && shortcuts.combinable.includes(code));
+    // Sprint + jump, strafe, etc. work whenever the page receives the keys.
+    // Only fullscreen can ask the browser for reserved shortcuts.
+    return playCombo('Control', code) || (fullscreen() && shortcuts.control.includes(code));
   }
 
   function release() {
@@ -80,8 +82,7 @@ export function attachKeyboard(canvas, on, focused, input) {
     }
     if (metaKey) return false;
     if (ctrlKey || altKey) {
-      if (!fullscreen()) return false;
-      if (altKey && (!boundModifier('Alt') || !shortcuts.combinable.includes(code))) return false;
+      if (altKey && (!fullscreen() || !playCombo('Alt', code))) return false;
       return !ctrlKey || controlAction(code);
     }
     if (/^F\d+$/.test(code)) return shortcuts.rebinding || shortcuts.plain.includes(code);

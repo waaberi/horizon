@@ -246,9 +246,12 @@ In game fullscreen, tap **Esc** to pause, resume or go back. Hold **Esc**
 to leave fullscreen, or use your fullscreen key. On the main title screen
 a single **Esc** leaves fullscreen.
 
-With the default controls, **Left Ctrl+W** sprints forward. Changing Sprint
-or Forward under **Options → Controls → Key Binds** changes which keys the
-game takes. Movement shortcuts stop applying in chat, inventory and menus.
+With the default controls, hold **W** and **Left Ctrl** to sprint and tap
+**Space** to jump. This works in a window and in game fullscreen. In a
+window, press **W** first if the browser reserves **Ctrl+W** for closing
+the tab. Changing Sprint or Forward under **Options → Controls → Key Binds**
+changes which keys the game takes. Movement shortcuts stop applying in
+chat, inventory and menus.
 **Ctrl** plus the configured Drop key still drops a stack in an inventory.
 Text fields keep their editing shortcuts, including normal clipboard paste.
 

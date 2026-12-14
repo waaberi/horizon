@@ -19,7 +19,7 @@ await withBrowser(files, async page => {
     };
     const send = horizonWindow => worker.dispatchEvent(new MessageEvent('message', {data:{horizonWindow}}));
     const menu = {plain:['Escape', 'F11'], combinable:[], control:[]};
-    const play = {plain:[...menu.plain, 'F5'], combinable:['ControlLeft', 'KeyW', 'KeyD'], control:['KeyQ']};
+    const play = {plain:[...menu.plain, 'F5'], combinable:['ControlLeft', 'KeyW', 'KeyD', 'Space'], control:['KeyQ']};
 
     // Playwright's injected keys bypass the browser's accelerator routing.
     // Model only that boundary and exercise the real fullscreen and DOM events.
@@ -52,8 +52,13 @@ await withBrowser(files, async page => {
     });
     send({shortcuts:play});
     key('ControlLeft', true);
-    const windowed = {locked, taken:controlKeys('KeyW', 'KeyD', 'KeyQ')};
+    const windowed = {locked, forward:key('KeyW', true),
+      taken:controlKeys('Space', 'KeyD', 'KeyQ', 'KeyR', 'KeyT', 'KeyL')};
     key('ControlLeft', false, 'keyup');
+    key('KeyW', false, 'keyup');
+    key('ControlRight', true);
+    windowed.rightCtrl = controlKeys('KeyW', 'Space', 'KeyD', 'KeyT');
+    key('ControlRight', false, 'keyup');
     const change = () => new Promise(resolve => document.addEventListener('fullscreenchange', resolve, {once:true}));
     const entered = change();
     send({fullscreen:true});
@@ -62,7 +67,7 @@ await withBrowser(files, async page => {
     const otherControl = {locked, taken:controlKeys('KeyW', 'KeyQ', 'KeyT')};
     key('ControlRight', false, 'keyup');
     key('ControlLeft', true);
-    const sprint = {locked, forward:key('KeyW', true), taken:controlKeys('KeyD', 'KeyT', 'KeyL', 'KeyR')};
+    const sprint = {locked, forward:key('KeyW', true), taken:controlKeys('Space', 'KeyD', 'KeyT', 'KeyL', 'KeyR')};
     send({shortcuts:menu});
     const pause = {locked, released:key('KeyW', true, 'keyup'), taken:controlKeys('KeyW'), reload:key('F5')};
     send({shortcuts:{...play, combinable:['ControlLeft', 'KeyR'], control:['KeyT']}});
@@ -94,9 +99,9 @@ await withBrowser(files, async page => {
     return {windowed, otherControl, sprint, pause, rebound, blurred, refocused, editing, escape, title, refused};
   });
   assert.deepEqual(results, {
-    windowed: {locked:[], taken:[]},
+    windowed: {locked:[], forward:true, taken:['Space', 'KeyD'], rightCtrl:[]},
     otherControl: {locked:['Escape'], taken:['KeyQ']},
-    sprint: {locked:['Escape', 'KeyW'], forward:true, taken:['KeyD']},
+    sprint: {locked:['Escape', 'KeyW'], forward:true, taken:['Space', 'KeyD']},
     pause: {locked:['Escape'], released:true, taken:[], reload:false},
     rebound: {locked:['Escape', 'KeyT'], taken:['KeyR', 'KeyT']},
     blurred: [], refocused: ['Escape'],
@@ -105,5 +110,5 @@ await withBrowser(files, async page => {
     refused: {locked:[], taken:['KeyD'], denials:1},
   });
   assert.deepEqual(errors, []);
-  console.log('Fullscreen shortcut routing, remapping, editing and release passed');
+  console.log('Windowed and fullscreen movement, remapping, editing and release passed');
 });

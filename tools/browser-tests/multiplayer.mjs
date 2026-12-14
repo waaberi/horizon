@@ -297,10 +297,18 @@ try {
   const start = (await guest()).position;
   if (!await page.evaluate(() => !!document.pointerLockElement)) await page.mouse.click(640, 360);
   await page.waitForFunction(() => !!document.pointerLockElement);
-  await page.keyboard.press('w', { delay: 950 });
-  const moved = await waitForPlayer(p => p && Math.hypot(
-    p.position[0] - start[0], p.position[2] - start[2]) > 1);
-  console.log('Host observed browser movement', start, 'to', moved.position);
+  // A fresh windowed game must accept jump while sprint and forward are
+  // both held, before the player ever toggles fullscreen or keyboard lock.
+  assert.equal(await page.evaluate(() => !!document.fullscreenElement), false);
+  await page.keyboard.down('w');
+  await page.keyboard.down('ControlLeft');
+  await waitForPlayer(p => p && p.position[2] > start[2] + 1);
+  await page.keyboard.down('Space');
+  const jumped = await waitForPlayer(p => p && p.position[1] > start[1] + 0.5);
+  await page.keyboard.up('Space');
+  await page.keyboard.up('ControlLeft');
+  await page.keyboard.up('w');
+  console.log('Host observed a windowed sprint jump', start, 'to', jumped.position);
   if (process.env.DEBUG_BRIDGE) console.log('Asset response bytes through first movement', downloads);
   if (pair) {
     // Independent cookies and IndexedDB, like two visitors to one deployment.
