@@ -59,6 +59,7 @@ export async function chooseDisplay(mode, size) {
 // displaying both buffers. In that case wait for a later repaint to copy.
 function copiedFrames(device, display) {
   const slots = [{}, {}];
+  let submitted = 0, sent = 0;
   return surface => {
     const slot = slots.pop();
     if (slot) return read(surface, slot).finally(() => slots.push(slot));
@@ -79,7 +80,11 @@ function copiedFrames(device, display) {
       { texture: surface }, { buffer: slot.buffer, bytesPerRow: stride * 4 }, [width, height],
     );
     device.queue.submit([commands.finish()]);
+    const frame = ++submitted;
     await slot.buffer.mapAsync(GPUMapMode.READ);
+    // The two buffers can map out of order, even across a canvas resize.
+    if (frame < sent) return slot.buffer.unmap();
+    sent = frame;
     slot.pixels.set(new Uint8Array(slot.buffer.getMappedRange()));
     slot.buffer.unmap();
     slot.pixels = await display(slot.pixels, width, stride);
