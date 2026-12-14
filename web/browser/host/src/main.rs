@@ -66,8 +66,6 @@ async fn serve(State(site): State<Arc<Site>>, mut request: Request, next: Next) 
     let media = path.starts_with("/media/");
     let root = path == "/";
     if root {
-        // The same URL can switch between files with unrelated timestamps.
-        request.headers_mut().remove(header::IF_MODIFIED_SINCE);
         *request.uri_mut() = Uri::from_static(if site.bridge.is_some() {
             "/launcher.html"
         } else {
@@ -76,7 +74,17 @@ async fn serve(State(site): State<Arc<Site>>, mut request: Request, next: Next) 
     } else if !asset(path) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    // ServeDir would reuse a newer cached file after a rollback. Require an
+    // exact date match and always reload /, which can switch between pages.
+    let since = request.headers_mut().remove(header::IF_MODIFIED_SINCE);
     let mut response = next.run(request).await;
+    if !root
+        && response.status() == StatusCode::OK
+        && let Some(date) = since
+        && response.headers().get(header::LAST_MODIFIED) == Some(&date)
+    {
+        response = StatusCode::NOT_MODIFIED.into_response();
+    }
     let status = response.status();
     let cache = if root || status.is_client_error() || status.is_server_error() {
         "no-store"

@@ -84,6 +84,22 @@ async fn compressed_wasm_keeps_its_type_isolation_and_cache_validator() {
     let date = &reply.headers()["last-modified"];
     let cached = response(&host, wasm().header(header::IF_MODIFIED_SINCE, date)).await;
     assert_eq!(cached.status(), 304);
+
+    // Rolling back a release can replace this file with an older, same-size one.
+    let restored = site.path().join("horizon.wasm.br");
+    fs::write(&restored, "older wasm").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(restored)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let rollback = response(&host, wasm().header(header::IF_MODIFIED_SINCE, date)).await;
+    assert_eq!(rollback.status(), 200);
+    assert_eq!(
+        to_bytes(rollback.into_body(), 256).await.unwrap(),
+        "older wasm"
+    );
     assert_eq!(page(&host, "/horizon.wasm").await, "plain");
 }
 
