@@ -1788,6 +1788,49 @@ fn bounded_audio_limits_duration_independently_of_size() {
 }
 
 #[test]
+#[ignore = "daily"]
+fn streamed_audio_keeps_the_playback_phase_across_refills() {
+    use std::sync::atomic::AtomicBool;
+    let prepared =
+        std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"));
+    let source = ResourceSource::directory(prepared);
+    let path = "assets/minecraft/sounds/ambient/cave/cave1.ogg";
+    let (samples, rate, channels) =
+        decode(&source, path, DecodeLimits::STATIC, None, || false).unwrap();
+    let frames = samples.len() / usize::from(channels);
+    // The whole clip cannot fit in this budget. Each write advances by a
+    // fractional number of source frames, including writes that cause refills.
+    let budget = Arc::new(StreamBudget::new(1, (1 << 20) / size_of::<f32>()));
+    let (window, stream) =
+        streaming::Track::open(&source, path, StreamPcm::new(budget), || false).unwrap();
+    let mixer = |samples, stream| {
+        let mut m = Mixer::default();
+        let mut c = channel(Vec::new(), None, [0.; 3], false);
+        c.pitch = 1.0 + 1.0 / 2048.0;
+        c.samples = Some(samples);
+        c.stream = stream;
+        m.channels.insert(1, c);
+        m
+    };
+    let mut full = mixer((Arc::new(samples), rate, channels), None);
+    let mut streamed = Mutex::new(mixer(window, Some(stream)));
+    let mut jobs = Vec::new();
+    let stopped = AtomicBool::new(false);
+    for _ in (0..frames).step_by(512) {
+        let mut expected = [0.; 1024];
+        let mut actual = [0.; 1024];
+        mix(&mut full, &mut expected, 2, rate);
+        mix(streamed.get_mut().unwrap(), &mut actual, 2, rate);
+        assert_eq!(actual, expected);
+        streaming::refill(&streamed, &mut jobs, &stopped);
+    }
+    assert_eq!(
+        streamed.get_mut().unwrap().channels[&1].state,
+        State::Stopped
+    );
+}
+
+#[test]
 fn bounded_stream_pcm_remains_charged_during_playback_and_pause() {
     let mut audio = Audio::silent(&ResourceSource::indexed(Default::default()));
     audio.backend.stream_budget = Arc::new(StreamBudget::new(1, 4));
@@ -1797,7 +1840,12 @@ fn bounded_stream_pcm_remains_charged_during_playback_and_pause() {
         let mut decoded = DecodedPcm::new(48_000, 2, DecodeLimits::STREAM).unwrap();
         let samples = decoded
             .append(&buffer, Some(&mut pcm), &|| false)
-            .map(|()| ((Arc::new(decoded.samples), 48_000, 2), pcm));
+            .map(|()| {
+                (
+                    (Arc::new(decoded.samples), 48_000, 2),
+                    StreamState::Loaded { _pcm: pcm },
+                )
+            });
         job.finish(samples, looping);
     };
 

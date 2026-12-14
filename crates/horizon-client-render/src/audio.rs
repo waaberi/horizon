@@ -700,9 +700,18 @@ impl Default for StreamBudget {
     }
 }
 
+#[cfg(any(test, target_os = "wasi"))]
+mod streaming;
+
 enum StreamState {
-    Decoding { _pending: Arc<()> },
-    Loaded { _pcm: StreamPcm },
+    Decoding {
+        _pending: Arc<()>,
+    },
+    Loaded {
+        _pcm: StreamPcm,
+    },
+    #[cfg(any(test, target_os = "wasi"))]
+    Streaming(Box<streaming::Track>),
 }
 
 /// Accounts for PCM capacity from before a decoder grows its buffer until the
@@ -818,25 +827,32 @@ struct StreamDecode {
 impl StreamDecode {
     fn run(mut self, source: &ResourceSource, path: &str, looping: bool) {
         let mut pcm = StreamPcm::new(self.budget.clone());
+        #[cfg(all(target_os = "wasi", not(feature = "audio")))]
+        if !looping {
+            let decoded = streaming::Track::open(source, path, pcm, || self.cancelled());
+            self.finish(decoded, false);
+            return;
+        }
         let samples = decode(source, path, DecodeLimits::STREAM, Some(&mut pcm), || {
             self.cancelled()
         });
-        self.finish(samples.map(|(s, r, c)| ((Arc::new(s), r, c), pcm)), looping);
+        self.finish(
+            samples.map(|(s, r, c)| ((Arc::new(s), r, c), StreamState::Loaded { _pcm: pcm })),
+            looping,
+        );
     }
 
     fn cancelled(&self) -> bool {
         self.pending.strong_count() == 0
     }
 
-    fn finish(&mut self, decoded: Option<(PcmSamples, StreamPcm)>, looping: bool) {
+    fn finish(&mut self, decoded: Option<(PcmSamples, StreamState)>, looping: bool) {
         if let Some(channel) = self.channel.take()
             && let Ok(mut m) = self.mixer.lock()
             && let Some(c) = m.channels.get_mut(&channel)
             && matches!(c.state, State::Initial | State::Held)
         {
-            let (samples, stream) = decoded.map_or((None, None), |(s, pcm)| {
-                (Some(s), Some(StreamState::Loaded { _pcm: pcm }))
-            });
+            let (samples, stream) = decoded.unzip();
             c.stream = stream;
             c.attach(samples, looping);
         }
@@ -1104,6 +1120,85 @@ impl DecodedPcm {
     }
 }
 
+/// One cursor shared by full-buffer and incremental Vorbis decoding.
+struct Vorbis {
+    format: Box<dyn symphonia::core::formats::FormatReader>,
+    decoder: Box<dyn symphonia::core::codecs::Decoder>,
+    id: u32,
+    pcm: DecodedPcm,
+}
+
+impl Vorbis {
+    fn open(
+        source: &ResourceSource,
+        path: &str,
+        limits: DecodeLimits,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<Self> {
+        use symphonia::core::{
+            codecs::DecoderOptions, formats::FormatOptions, io::MediaSourceStream,
+            meta::MetadataOptions, probe::Hint,
+        };
+        if cancelled() {
+            return None;
+        }
+        let file = std::io::Cursor::new(source.read_limited(path, limits.encoded_bytes).ok()?);
+        if cancelled() {
+            return None;
+        }
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = Hint::new();
+        hint.with_extension("ogg");
+        let probed = symphonia::default::get_probe()
+            .format(
+                &hint,
+                stream,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .ok()?;
+        let format = probed.format;
+        let track = format.default_track()?;
+        let id = track.id;
+        let pcm = DecodedPcm::new(
+            track.codec_params.sample_rate?,
+            track.codec_params.channels?.count(),
+            limits,
+        )?;
+        let decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .ok()?;
+        Some(Self {
+            format,
+            decoder,
+            id,
+            pcm,
+        })
+    }
+
+    /// Advance one packet, including packets for another stream or ones
+    /// the decoder cannot read. Only the browser mixer limits work per write.
+    fn read_packet(
+        &mut self,
+        reservation: Option<&mut StreamPcm>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Option<bool> {
+        use symphonia::core::audio::AudioBufferRef;
+        if cancelled() {
+            return None;
+        }
+        let Ok(packet) = self.format.next_packet() else {
+            return Some(false);
+        };
+        if packet.track_id() == self.id
+            && let Ok(AudioBufferRef::F32(buffer)) = self.decoder.decode(&packet)
+        {
+            self.pcm.append(&buffer, reservation, cancelled)?;
+        }
+        Some(true)
+    }
+}
+
 fn decode(
     source: &ResourceSource,
     path: &str,
@@ -1111,51 +1206,9 @@ fn decode(
     mut reservation: Option<&mut StreamPcm>,
     cancelled: impl Fn() -> bool,
 ) -> Option<(Vec<f32>, u32, u16)> {
-    use symphonia::core::{
-        audio::AudioBufferRef, codecs::DecoderOptions, formats::FormatOptions,
-        io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
-    };
-    if cancelled() {
-        return None;
-    }
-    let file = std::io::Cursor::new(source.read_limited(path, limits.encoded_bytes).ok()?);
-    if cancelled() {
-        return None;
-    }
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    hint.with_extension("ogg");
-    let probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .ok()?;
-    let mut format = probed.format;
-    let track = format.default_track()?;
-    let id = track.id;
-    let mut pcm = DecodedPcm::new(
-        track.codec_params.sample_rate?,
-        track.codec_params.channels?.count(),
-        limits,
-    )?;
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .ok()?;
-    while !cancelled() {
-        let Ok(packet) = format.next_packet() else {
-            break;
-        };
-        if packet.track_id() != id {
-            continue;
-        }
-        let Ok(AudioBufferRef::F32(buffer)) = decoder.decode(&packet) else {
-            continue;
-        };
-        pcm.append(&buffer, reservation.as_deref_mut(), &cancelled)?;
-    }
+    let mut reader = Vorbis::open(source, path, limits, &cancelled)?;
+    while reader.read_packet(reservation.as_deref_mut(), &cancelled)? {}
+    let mut pcm = reader.pcm;
     if cancelled() || pcm.samples.is_empty() {
         return None;
     }

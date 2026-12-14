@@ -1,6 +1,6 @@
 //! The game's existing mixer on a dedicated WASI thread. Waiting for room
 //! in the AudioWorklet queue must never stall rendering or hold the mixer.
-use super::{Mixer, Result, mix};
+use super::{Mixer, Result, mix, streaming};
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -34,6 +34,7 @@ impl Stream {
         let stop = stopped.clone();
         let thread = Builder::new().name("Horizon mixer".into()).spawn(move || {
             let mut stereo = [0.0; 512 * 2];
+            let mut jobs = Vec::new();
             while !stop.load(Ordering::Relaxed) {
                 {
                     let Ok(mut mixer) = mixer.lock() else { break };
@@ -42,6 +43,7 @@ impl Stream {
                 if !write(&stereo, &stop) {
                     break;
                 }
+                streaming::refill(&mixer, &mut jobs, &stop);
             }
             // A suspended context waits in write. Retiring a stream keeps the
             // worklet available, but a failed output cannot be opened again.
