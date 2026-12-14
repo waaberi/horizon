@@ -89,12 +89,16 @@ impl Loading {
     /// the title is on the screen holds the title back by that build. Wait for
     /// one title frame first, unless a world is waiting to open.
     pub(super) fn ready_for_handoff(&self) -> bool {
-        // Publishing the initial models joins this worker even for a direct
-        // world launch. Keep the browser drawing until that join can return.
+        // The browser's first present waits for the offline files. Even a
+        // direct launch must reach it before opening a world. Keep drawing
+        // until the initial model worker can be joined too.
         #[cfg(target_os = "wasi")]
         if let Some(Ok(loaded)) = &self.loaded
-            && let Some(rest) = &loaded.rest_loader
-            && matches!(rest.ready(), Ok(false))
+            && (!self.shown
+                || loaded
+                    .rest_loader
+                    .as_ref()
+                    .is_some_and(|rest| matches!(rest.ready(), Ok(false))))
         {
             return false;
         }
@@ -341,7 +345,12 @@ impl Loading {
                 Ok(true) if self.gui.is_some() && self.menu.pending.is_none() => {
                     self.title_drawn = true;
                 }
+                Ok(false) if cfg!(target_os = "wasi") => return,
                 Ok(_) => {}
+                Err(e) if cfg!(target_os = "wasi") => {
+                    self.error = Some(e);
+                    return;
+                }
                 Err(e) => log::warn!("Horizon: loading screen frame failed: {e}"),
             }
         }
