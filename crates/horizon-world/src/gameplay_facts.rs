@@ -7,7 +7,7 @@ use serde::{
     de::{MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, value::RawValue};
-use std::{fmt, io, marker::PhantomData, path::Path};
+use std::{borrow::Cow, fmt, io, marker::PhantomData, path::Path};
 
 /// Read and validate the document while its raw geometry is still borrowed.
 /// The client can overlap validation with building the block tables. A JSON
@@ -100,6 +100,12 @@ fn container<'de, D: Deserializer<'de>, T: Container<'de>>(d: D) -> Result<T, D:
     d.deserialize_any(ContainerVisitor(PhantomData))
 }
 macro_rules! read_field {
+    ($map:ident, text) => {
+        match $map.next_value()? {
+            Text::String(s) => Some(s),
+            Text::Other(_) => None,
+        }
+    };
     ($map:ident, typed) => {
         $map.next_value()?
     };
@@ -146,12 +152,14 @@ fn flag(v: Value) -> bool {
 fn unsigned(v: Value) -> Option<u64> {
     v.as_u64()
 }
-fn text(v: Value) -> Option<String> {
-    if let Value::String(s) = v {
-        Some(s)
-    } else {
-        None
-    }
+
+// Repeated sound, item and property names live in the document until the
+// consumer interns them. Only escaped strings need a separate allocation.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Text<'a> {
+    String(#[serde(borrow)] Cow<'a, str>),
+    Other(serde::de::IgnoredAny),
 }
 
 #[derive(Default)]
@@ -171,7 +179,7 @@ impl<'de> Deserialize<'de> for Entries<'de> {
     }
 }
 object!(Gameplay<'a> { states: Entries<'a> = Entries::default() => typed });
-object!(pub SoundId<'a> { id: Option<String> = None => value(text) });
+object!(pub SoundId<'a> { id: Option<Cow<'a, str>> = None => text });
 object!(pub Sound<'a> {
     volume: f64 = 1.0 => value(|v: Value| v.as_f64().unwrap_or(1.0)),
     pitch: f64 = 1.0 => value(|v: Value| v.as_f64().unwrap_or(1.0)),
@@ -197,14 +205,14 @@ object!(pub Entry<'a> {
     block_entity: bool = false => value(flag),
     liquid: bool = false => value(flag),
     ignited_by_lava: bool = false => value(flag),
-    push: Option<String> = None => value(text),
-    render_shape: Option<String> = None => value(text),
+    push: Option<Cow<'a, str>> = None => text,
+    render_shape: Option<Cow<'a, str>> = None => text,
     no_destroy_overlay: bool = false => value(flag),
     full_collision: bool = false => value(flag),
     friction: f64 = 0.0 => value(number),
     explosion_resistance: f64 = 0.0 => value(number),
-    item: Option<String> = None => value(text),
-    pick_item: Option<String> = None => value(text),
+    item: Option<Cow<'a, str>> = None => text,
+    pick_item: Option<Cow<'a, str>> = None => text,
     sound: Sound<'a> = Sound::default() => typed,
     offset: bool = false => value(flag),
     outline_offset: Option<bool> = None => value(|v: Value| v.as_bool()),
