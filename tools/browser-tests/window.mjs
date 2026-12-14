@@ -1,20 +1,21 @@
 // node tools/browser-tests/window.mjs, with the browser build environment.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withBrowser } from './fixture.mjs';
 
 const root = join(import.meta.dirname, '../..');
 const build = join(root, '.local/browser-tests');
 const target = 'wasm32-wasip1-threads';
+const env = { ...process.env, RUSTFLAGS: process.env.RUSTFLAGS || '-C link-arg=--max-memory=4294967296' };
+// Browser-only builds prepare winit without fetching the desktop crate into Cargo's registry.
+const prepared = join(root, '.local/browser-deps/winit');
+if (!env.WINIT_SOURCE && existsSync(join(prepared, 'src/lib.rs'))) env.WINIT_SOURCE = prepared;
 execFileSync('cargo', [
-  'build', '--manifest-path', join(root, 'web/browser/window/Cargo.toml'),
+  'build', '--locked', '--manifest-path', join(root, 'web/browser/window/Cargo.toml'),
   '--example', 'window', '--target', target, '--target-dir', build,
-], {
-  stdio: 'inherit',
-  env: { ...process.env, RUSTFLAGS: process.env.RUSTFLAGS || '-C link-arg=--max-memory=4294967296' },
-});
+], { stdio: 'inherit', env });
 const files = new Map([
   ['/host.js', ['text/javascript', readFileSync(join(root, 'web/browser/window/host.js'))]],
   ['/keyboard.js', ['text/javascript', readFileSync(join(root, 'web/browser/window/keyboard.js'))]],

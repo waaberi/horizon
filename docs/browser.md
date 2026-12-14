@@ -320,9 +320,11 @@ the browser, choose **Singleplayer**, select the world, then choose
 **Edit → Make Backup**. Horizon offers the completed ZIP as a local download.
 Keep the ZIP somewhere safe before clearing site data or changing profiles.
 
-To launch a particular local world, use a URL like
-[localhost:3000/?world=Lab&creative&seed=42](http://localhost:3000/?world=Lab&creative&seed=42).
+To launch a particular local world, open
+[localhost:3000/index.html?world=Lab&creative&seed=42](http://localhost:3000/index.html?world=Lab&creative&seed=42).
 This opens the named world or creates it. Omit `creative` for Survival.
+Use `/index.html` for a direct game link on either setup. When multiplayer
+is enabled, `/` opens the launcher.
 
 ## Build from source
 
@@ -382,7 +384,9 @@ This works around device resets and black output on some multi-GPU systems.
 Look for `Horizon WebGPU` in the browser console to check the rendering GPU
 and whether the game chose `direct` or `copy`. A dedicated GPU can still need
 the copy path when another GPU drives the display.
-Use `?display=copy` to force that fallback or `?display=direct` to skip the test.
+Use `/index.html?display=copy` to force that fallback or `/index.html?display=direct`
+to skip the test. If the game URL already has options, append `&display=copy`
+or `&display=direct`, for example `/index.html?online&display=copy`.
 
 With **VSync** on, Horizon waits for browser repaints. To render faster than
 the display refresh rate, open **Options → Video Settings → General**.
