@@ -1,14 +1,6 @@
 //! Tag-only item table construction.
 use super::*;
-use horizon_world::json_file;
-
-fn optional<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match json_file::read(path) {
-        Ok(value) => Ok(Some(value)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
+use horizon_world::json_file::read_optional;
 
 impl Items {
     /// Only the block and item tags (and the enchantment registry, which the
@@ -33,7 +25,7 @@ impl Items {
         let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
             root, overlay, defaults,
         )?);
-        let export = optional(&root.join("command-registries.json"))?.unwrap_or(Value::Null);
+        let export = read_optional(&root.join("command-registries.json"))?.unwrap_or(Value::Null);
         let tags = |kind| tag_lists(root, kind, overlay, Some(&export));
         let block_tag_order = tags("block")?;
         let item_tag_order = tags("item")?;
@@ -187,7 +179,7 @@ fn component_registry(
         #[serde(default, rename = "minecraft:data_component_type")]
         types: Value,
     }
-    if let Some(components) = optional::<Components>(&root.join("registries.json"))?
+    if let Some(components) = read_optional::<Components>(&root.join("registries.json"))?
         && let Some(entries) = components.types["entries"].as_object()
     {
         registry
@@ -206,7 +198,7 @@ fn component_registry(
     // The prepared entity table includes content-mod types, unlike a vanilla-only
     // command export. Re-read it for each catalog/load, including pack reload.
     type EntityTypes = std::collections::BTreeMap<String, serde::de::IgnoredAny>;
-    let entity_ids = match optional::<EntityTypes>(&root.join("entity-types.json"))? {
+    let entity_ids = match read_optional::<EntityTypes>(&root.join("entity-types.json"))? {
         Some(rows) => rows
             .keys()
             .map(|name| horizon_core::identifier::Identifier::parse(name).map(|id| id.to_string()))

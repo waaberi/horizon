@@ -30,6 +30,16 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     parse(path, &read_bytes(path)?)
 }
 
+/// Missing exports are optional in partial resource roots. A malformed file
+/// or a failure reading an existing one still needs to reach the caller.
+pub fn read_optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match read(path) {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// An I/O error whose message starts with the path it happened to.
 fn named(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))

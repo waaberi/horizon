@@ -5,7 +5,7 @@ use crate::native_load_context::LoadContext;
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    io,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, OnceLock, Weak,
@@ -258,8 +258,7 @@ impl ItemDefaults {
 /// vanilla's `1..=99`. This is a codec, not a native firing boundary: the owning
 /// loader calls `apply_native` once, then publishes the immutable snapshot.
 pub fn read(root: &Path) -> io::Result<ItemDefaults> {
-    let mut entries: BTreeMap<String, Value> =
-        serde_json::from_slice(&fs::read(root.join("items.json"))?)?;
+    let mut entries: BTreeMap<String, Value> = crate::json_file::read(&root.join("items.json"))?;
     for components in entries.values_mut() {
         if let Some(value) = components.get_mut(STACK_SIZE)
             && let Some(size) = stack_size(value, VANILLA_MAX_STACK_SIZE)
