@@ -206,7 +206,7 @@ impl StateFacts {
 /// Compact, owned behaviour inputs retained until the normal behaviour startup stage.
 /// No borrowed gameplay JSON or process-wide cache survives the fact loader.
 pub struct GameplayProjection {
-    flags: u16,
+    flags: u32,
     emission: u64,
     dampening: u64,
     hardness: f64,
@@ -231,23 +231,8 @@ impl GameplayProjection {
             strings.insert(value.to_owned(), Arc::clone(&value_arc));
             value_arc
         }
-        const FLAGS: [&str; 11] = [
-            "replaceable",
-            "random_ticks",
-            "solid_render",
-            "liquid",
-            "block_entity",
-            "ignited_by_lava",
-            "can_occlude",
-            "full_collision",
-            "skylight_down",
-            "requires_tool",
-            "shape_occlusion",
-        ];
         Self {
-            flags: FLAGS.iter().enumerate().fold(0, |flags, (i, name)| {
-                flags | ((u16::from(entry.flag(name))) << i)
-            }),
+            flags: entry.gameplay_flags(),
             emission: entry.unsigned("emission"),
             dampening: entry.unsigned("dampening"),
             hardness: entry.number("hardness"),
@@ -263,23 +248,12 @@ impl GameplayProjection {
 
 impl GameplayStateSource for GameplayProjection {
     fn flag(&self, name: &str) -> bool {
-        const FLAGS: [&str; 11] = [
-            "replaceable",
-            "random_ticks",
-            "solid_render",
-            "liquid",
-            "block_entity",
-            "ignited_by_lava",
-            "can_occlude",
-            "full_collision",
-            "skylight_down",
-            "requires_tool",
-            "shape_occlusion",
-        ];
-        FLAGS
+        horizon_world::level::data::state_flags::GAMEPLAY
             .iter()
-            .position(|field| *field == name)
-            .is_some_and(|index| self.flags & (1 << index) != 0)
+            .any(|&(field, bit)| field == name && self.flags & bit != 0)
+    }
+    fn gameplay_flags(&self) -> u32 {
+        self.flags
     }
     fn unsigned(&self, name: &str) -> u64 {
         match name {
