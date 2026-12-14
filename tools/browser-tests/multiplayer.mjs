@@ -168,9 +168,12 @@ async function joinGame(page, origin, name, port) {
     if (online && url.origin === new URL(env.HORIZON_API_DISCOVERY).origin) return;
     if (url.origin !== origin && url.protocol !== 'blob:') problem(request.url());
   });
+  // A truncated session response must leave the private link usable on retry.
+  if (gameLink) await page.route('**/session', route => route.fulfill({ body: '{' }), { times: 1 });
   await page.goto(origin + gameLink);
   if (online) {
-    if (!gameLink) await page.getByRole('button', { name: 'Sign in with Microsoft' }).click();
+    if (gameLink) await page.getByText('Try again', { exact: true }).click();
+    else await page.getByRole('button', { name: 'Sign in with Microsoft' }).click();
     if (deviceProxy) {
       await page.getByText('TEST-CODE').waitFor();
       assert.equal(await page.getByRole('link', {name:'Open Microsoft sign-in'}).getAttribute('href'),

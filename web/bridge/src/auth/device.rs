@@ -2,7 +2,7 @@
 //! The flow cookie binds the public prompt and the result to one browser.
 use super::{
     Account, Duration, HashMap, Instant, Mutex, OAUTH, Result, Services, Url, Value, fetch, field,
-    json, minecraft,
+    json, microsoft_login,
 };
 use std::sync::Arc;
 use tokio::sync::Mutex as AsyncMutex;
@@ -239,8 +239,7 @@ impl SignIn {
         match response {
             Ok(r) if r.status().is_success() => {
                 let data: Value = r.json().await.map_err(|_| "microsoft")?;
-                let player = minecraft(http, &data).await?;
-                return Ok(Poll::Done(player));
+                return microsoft_login(http, &data).await.map(Poll::Done);
             }
             Ok(r) if !r.status().is_server_error() && r.status().as_u16() != 429 => {
                 let data: Value = r.json().await.map_err(|_| "microsoft")?;

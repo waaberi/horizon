@@ -57,6 +57,7 @@ async function checkSignIn() {
 
 async function refresh() {
   clearTimeout(timer);
+  $('#retry').hidden = true;
   const response = await fetch('/session');
   if (!response.ok) throw Error('Session unavailable');
   const { name, mode, device, error: resumeError } = await response.json();
@@ -70,7 +71,6 @@ async function refresh() {
   }
   const guest = mode === 'guest';
   const invite = mode === 'invite';
-  $('#retry').hidden = true;
   $('#login button').disabled = false;
   $('#login button').textContent = guest ? 'Continue as guest' : invite ? 'Use invitation' : 'Sign in with Microsoft';
   $('#offline').hidden = !!name || !!device;
@@ -111,5 +111,8 @@ async function refresh() {
   }
 }
 
-addEventListener('pageshow', () => refresh().catch(failed));
+// Keep the unused launch key in this page after removing it from the URL.
+const retry = () => refresh().catch(failed);
+$('#retry').addEventListener('click', retry);
+addEventListener('pageshow', retry);
 addEventListener('pagehide', () => clearTimeout(timer));

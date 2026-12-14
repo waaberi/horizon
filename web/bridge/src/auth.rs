@@ -256,11 +256,22 @@ impl Provider {
                     "microsoft",
                 )
                 .await?;
-                minecraft(http, &data).await
+                microsoft_login(http, &data).await
             }
             Self::Guest | Self::Invites(_) | Self::Device(_) | Self::Launch(_) => Err("expired"),
         }
     }
+}
+
+fn refresh_grant(data: &Value) -> Option<remember::Saved> {
+    let token = field(data, "/refresh_token").ok()?;
+    Some(remember::Saved::Microsoft(token.to_owned()))
+}
+
+async fn microsoft_login(http: &Services, data: &Value) -> Result<Account> {
+    let mut player = minecraft(http, data).await?;
+    player.remember = refresh_grant(data);
+    Ok(player)
 }
 
 async fn minecraft(http: &Services, data: &Value) -> Result<Account> {
@@ -281,11 +292,7 @@ async fn minecraft(http: &Services, data: &Value) -> Result<Account> {
         Error::Minecraft(429) => "rate",
         Error::Minecraft(_) => "minecraft",
     })?;
-    let mut player = profile(http, &session.token, session.expires_in).await?;
-    if let Some(refresh) = data["refresh_token"].as_str().filter(|s| !s.is_empty()) {
-        player.remember = Some(remember::Saved::Microsoft(refresh.to_owned()));
-    }
-    Ok(player)
+    profile(http, &session.token, session.expires_in).await
 }
 
 async fn profile(http: &Services, token: &str, lifetime: u64) -> Result<Account> {

@@ -204,12 +204,10 @@ impl Store {
             });
         }
         // Replace a rotating grant before another service can fail.
-        if let Some(next) = data["refresh_token"].as_str().filter(|v| !v.is_empty()) {
-            self.save(id, Saved::Microsoft(next.to_owned())).await?;
+        if let Some(next) = super::refresh_grant(&data) {
+            self.save(id, next).await?;
         }
-        let mut account = minecraft(http, &data).await?;
-        account.remember = None;
-        Ok(account)
+        minecraft(http, &data).await
     }
 }
 

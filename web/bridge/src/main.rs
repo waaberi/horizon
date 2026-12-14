@@ -343,7 +343,7 @@ async fn device(State(app): State<Shared>, headers: HeaderMap) -> Response {
         Ok(auth::device::Poll::Done(account)) => app.signed_in(&headers, account).await,
         Err(reason) => {
             sign_in.cancel(id);
-            Redirect::to(&format!("/?error={reason}")).into_response()
+            return Redirect::to(&format!("/?error={reason}")).into_response();
         }
     };
     app.set_cookie(&mut response, "flow", "", 0);

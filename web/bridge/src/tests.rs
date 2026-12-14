@@ -720,6 +720,8 @@ async fn device_sign_in_is_private_to_the_initiator_and_cancellable() {
         .await
         .unwrap();
     assert_eq!(after.headers()["location"], "/?error=expired");
+    // A late poll must not clear a newer sign-in in another tab.
+    assert!(!after.headers().contains_key("set-cookie"));
 }
 
 #[cfg(target_os = "linux")]
