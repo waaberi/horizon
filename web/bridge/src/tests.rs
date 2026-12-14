@@ -151,6 +151,18 @@ impl Site {
         cookie(&response)
     }
 
+    async fn profile(&self, cookie: &str) -> Value {
+        self.client
+            .get(format!("{}/session", self.origin))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
     async fn microsoft_sign_in(&self) -> reqwest::Response {
         let (flow, url) = self.start_login().await;
         let redirect = self.client.get(url).send().await.unwrap();
@@ -197,6 +209,16 @@ fn cookie(response: &reqwest::Response) -> String {
     let raw = response.headers()["set-cookie"].to_str().unwrap();
     assert!(raw.contains("HttpOnly") && raw.contains("SameSite=Lax"));
     raw.split(';').next().unwrap().to_owned()
+}
+
+async fn assert_refusal(response: reqwest::Response, location: &str) {
+    assert_eq!(response.headers()["location"], location);
+    // A failed callback can clear a flow cookie, never issue a credential.
+    for value in response.headers().get_all(header::SET_COOKIE) {
+        let pair = value.to_str().unwrap().split(';').next().unwrap();
+        assert_eq!(pair.split_once('=').unwrap().1, "");
+    }
+    assert!(response.bytes().await.unwrap().is_empty());
 }
 
 const INVITE: &str = "test-only-code-for-player-alex-0001";
@@ -271,16 +293,7 @@ async fn private_codes_bind_a_name_and_require_the_right_origin() {
         .unwrap();
     assert_eq!(denied.status(), 403);
     let session = site.sign_in().await;
-    let data = site
-        .client
-        .get(format!("{}/session", site.origin))
-        .header("cookie", session)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let data = site.profile(&session).await;
     assert_eq!(data, json!({"name":"Alex","mode":"invite"}));
 }
 
@@ -647,32 +660,13 @@ async fn device_sign_in_is_private_to_the_initiator_and_cancellable() {
     let response = site.enter("").await;
     assert_eq!(response.headers()["location"], "/");
     let flow = cookie(&response);
-    let session = format!("{}/session", site.origin);
-    let status = site
-        .client
-        .get(&session)
-        .header("cookie", &flow)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let status = site.profile(&flow).await;
     assert_eq!(
         status["device"],
         json!({"link":"https://www.microsoft.com/link","code":"TEST-CODE"})
     );
     assert!(!status.to_string().contains("fixture-device-private"));
-    let other = site
-        .client
-        .get(&session)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    assert!(other.get("device").is_none());
+    assert!(site.profile("").await.get("device").is_none());
     site.sign_out(&flow).await;
     let after = site
         .client
@@ -722,20 +716,6 @@ esac
 "#).unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
     (folder, Input::Launcher(launcher).provider().unwrap())
-}
-
-impl Site {
-    async fn profile(&self, cookie: &str) -> Value {
-        self.client
-            .get(format!("{}/session", self.origin))
-            .header("cookie", cookie)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap()
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -795,7 +775,7 @@ async fn microsoft_grant_survives_restart_rotates_and_is_never_sent_to_the_brows
     let site = Site::start(test_application(), fixture, 25565).await;
     let response = site.microsoft_sign_in().await;
     let session = cookie(&response);
-    let record = || {
+    let record = |site: &Site| {
         let entry = site
             .state
             .path()
@@ -807,22 +787,13 @@ async fn microsoft_grant_survives_restart_rotates_and_is_never_sent_to_the_brows
             .unwrap();
         std::fs::read(entry.path()).unwrap()
     };
-    let first = record();
+    let first = record(&site);
     assert!(!String::from_utf8_lossy(&first).contains("fixture-renewal"));
     assert!(!session.contains("fixture-"));
     let site = site.restart(test_application()).await;
     let status = site.profile(&session).await;
     assert_eq!(status, json!({"name":"Alex","mode":"online"}));
-    let entry = site
-        .state
-        .path()
-        .join("sessions")
-        .read_dir()
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap();
-    assert_ne!(std::fs::read(entry.path()).unwrap(), first);
+    assert_ne!(record(&site), first);
     site.sign_out(&session).await;
     let site = site.restart(test_application()).await;
     assert!(site.profile(&session).await["name"].is_null());
@@ -908,16 +879,7 @@ async fn sign_in_can_fall_back_when_launcher_login_is_unavailable() {
     let site = Site::start(test_application(), fixture, 25565).await;
     let response = site.microsoft_sign_in().await;
     assert_eq!(response.headers()["location"], "/");
-    let session = site
-        .client
-        .get(format!("{}/session", site.origin))
-        .header("cookie", cookie(&response))
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let session = site.profile(&cookie(&response)).await;
     assert_eq!(session["name"], "Alex");
 }
 
@@ -933,11 +895,7 @@ async fn service_refusals_never_issue_a_session_or_expose_the_response_body() {
             .route("/launcher/login", post(refuse))
             .route("/authentication/login_with_xbox", post(refuse));
         let site = Site::start(test_application(), fixture, 25565).await;
-        let response = site.microsoft_sign_in().await;
-        assert_eq!(response.headers()["location"], expected);
-        for header in response.headers().get_all("set-cookie") {
-            assert!(!header.to_str().unwrap().contains("horizon-session"));
-        }
+        assert_refusal(site.microsoft_sign_in().await, expected).await;
     }
 }
 
@@ -945,11 +903,7 @@ async fn service_refusals_never_issue_a_session_or_expose_the_response_body() {
 async fn a_disabled_multiplayer_privilege_rejects_the_session() {
     let (fixture, _) = mock_identity_services(false);
     let site = Site::start(test_application(), fixture, 25565).await;
-    let response = site.microsoft_sign_in().await;
-    assert_eq!(response.headers()["location"], "/?error=privileges");
-    for header in response.headers().get_all("set-cookie") {
-        assert!(!header.to_str().unwrap().contains("horizon-session"));
-    }
+    assert_refusal(site.microsoft_sign_in().await, "/?error=privileges").await;
 }
 
 #[tokio::test]
@@ -1211,16 +1165,29 @@ async fn server_packs_require_a_connected_player_and_fetch_only_public_zip_files
     };
     let url = "http://packs.test/redirect";
     assert_eq!(request(url).send().await.unwrap().status(), 403);
-    let (mut socket, _) = connect_async(site.request(&cookie, site.port))
-        .await
-        .unwrap();
-    let (mut server, _) = game.accept().await.unwrap();
+    let connect = async || {
+        let (mut socket, _) = connect_async(site.request(&cookie, site.port))
+            .await
+            .unwrap();
+        let (mut server, _) = game.accept().await.unwrap();
+        assert_eq!(request(url).send().await.unwrap().status(), 403);
+        for packet in opening(site.port, "Alex", horizon_protocol::PROTOCOL_VERSION) {
+            socket.send(packet).await.unwrap();
+        }
+        frame_from(&mut server).await;
+        frame_from(&mut server).await;
+        (socket, server)
+    };
+    let (mut rejected, mut server) = connect().await;
+    let disconnect = login::Clientbound::Disconnect(login::Disconnect {
+        reason_json: r#"{"text":"Game full"}"#.into(),
+    });
+    let reason = frame::prefixed(&disconnect.encode());
+    server.write_all(&reason).await.unwrap();
+    assert_eq!(rejected.next().await.unwrap().unwrap().into_data(), reason);
     assert_eq!(request(url).send().await.unwrap().status(), 403);
-    for packet in opening(site.port, "Alex", horizon_protocol::PROTOCOL_VERSION) {
-        socket.send(packet).await.unwrap();
-    }
-    frame_from(&mut server).await;
-    frame_from(&mut server).await;
+
+    let (mut socket, mut server) = connect().await;
     let login = login::Clientbound::LoginFinished(login::LoginFinished {
         profile: login::GameProfile {
             uuid: crypto::offline_uuid("Alex"),

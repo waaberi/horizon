@@ -180,14 +180,17 @@ fn decode(body: &[u8]) -> Result<(i32, &[u8])> {
     Ok((reader.varint()?, &body[reader.position()..]))
 }
 
-async fn server_packet(tcp: &mut TcpStream) -> Result<Vec<u8>> {
+// Keep the wire frame intact so even a large plugin query can be forwarded
+// in WebSocket-sized slices without copying and re-prefixing the payload.
+async fn server_packet(tcp: &mut TcpStream) -> Result<(Bytes, usize)> {
     let mut prefix = [0; 3];
     for i in 0..3 {
         prefix[i] = tcp.read_u8().await?;
-        if let Some((_, size)) = frame::header(&prefix[..=i])? {
-            let mut body = vec![0; size];
-            tcp.read_exact(&mut body).await?;
-            return Ok(body);
+        if let Some((offset, size)) = frame::header(&prefix[..=i])? {
+            let mut packet = vec![0; offset + size];
+            packet[..offset].copy_from_slice(&prefix[..offset]);
+            tcp.read_exact(&mut packet[offset..]).await?;
+            return Ok((packet.into(), offset));
         }
     }
     Err("invalid frame".into())
@@ -276,14 +279,12 @@ async fn encryption_request(
     legacy: bool,
 ) -> Result<Option<login::Hello>> {
     loop {
-        let mut reply = server_packet(tcp).await?;
-        let (id, _) = decode(&reply)?;
+        let (mut reply, offset) = server_packet(tcp).await?;
+        let (id, payload) = decode(&reply[offset..])?;
         if id == clientbound::HELLO {
-            if legacy {
-                // Before 1.20.5 every encryption challenge required a join.
-                reply.push(1);
-            }
-            let (_, payload) = decode(&reply)?;
+            // Before 1.20.5 every encryption challenge required a join.
+            let legacy_payload = legacy.then(|| [payload, &[1]].concat());
+            let payload = legacy_payload.as_deref().unwrap_or(payload);
             let login::Clientbound::Hello(challenge) = login::Clientbound::decode(id, payload)?
             else {
                 return Err("invalid encryption request".into());
@@ -292,9 +293,13 @@ async fn encryption_request(
                 return Ok(Some(challenge));
             }
         }
-        for part in frame::prefixed(&reply).chunks(BUFFER_SIZE) {
-            ws.send(Message::Binary(Bytes::copy_from_slice(part)))
-                .await?;
+        while !reply.is_empty() {
+            let part = reply.split_to(reply.len().min(BUFFER_SIZE));
+            ws.send(Message::Binary(part)).await?;
+        }
+        // Deliver the server's reason, but never count a refusal as a game.
+        if id == clientbound::LOGIN_DISCONNECT {
+            return Err("login rejected".into());
         }
         if !matches!(id, clientbound::CUSTOM_QUERY | clientbound::COOKIE_REQUEST) {
             return Ok(None);
