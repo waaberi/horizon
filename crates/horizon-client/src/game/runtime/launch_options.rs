@@ -189,19 +189,9 @@ impl Options {
         let installation_side = launch.installation_side();
         let jar_side = launch.jar_side();
         let LaunchArguments { context, rest } = launch;
-        #[cfg(target_os = "wasi")]
-        let sibling = std::path::PathBuf::from("/resources");
-        #[cfg(not(target_os = "wasi"))]
-        let sibling = std::env::current_exe()?
-            .parent()
-            .ok_or("missing executable directory")?
-            .join("resources");
+        let mut resources = None;
         let mut o = Self {
-            resources: if sibling.join("horizon-resources.json").exists() {
-                sibling
-            } else {
-                std::path::Path::new(".local/horizon-client").join(horizon_core::VANILLA_VERSION)
-            },
+            resources: PathBuf::new(),
             distance: 12,
             distance_override: None,
             seed: None,
@@ -312,7 +302,7 @@ impl Options {
                     // A launcher shows the error to the player: it names the option.
                     let read = || -> Result<()> {
                         match arg.as_str() {
-                            "--resources" => o.resources = value.into(),
+                            "--resources" => resources = Some(value),
                             "--render-distance" | "--radius" => {
                                 o.distance = value.parse()?;
                                 o.distance_override = Some(o.distance);
@@ -404,6 +394,21 @@ impl Options {
         if o.benchmark_profile && o.benchmark.is_none() {
             return Err("--profile needs --benchmark".into());
         }
+        // A launcher can supply the resource root even on a platform with
+        // no executable path. Only discover an installation when omitted.
+        o.resources = if let Some(path) = resources {
+            path.into()
+        } else {
+            let sibling = std::env::current_exe()?
+                .parent()
+                .ok_or("missing executable directory")?
+                .join("resources");
+            if sibling.join("horizon-resources.json").exists() {
+                sibling
+            } else {
+                PathBuf::from(".local/horizon-client").join(horizon_core::VANILLA_VERSION)
+            }
+        };
         o.validate_developer_single_player()?;
         Ok(Some(o))
     }
