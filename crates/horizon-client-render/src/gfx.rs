@@ -6411,6 +6411,27 @@ impl Renderer {
     ) -> Option<bool> {
         self.occlusion.visible_for_camera(key, camera_section)
     }
+    /// WebGPU must wait for the GPU process to confirm each allocation before
+    /// copying the old page. Estimate the first pages from the actual view,
+    /// including the server's limit. Budget 8,192 solid vertex slots and 512
+    /// translucent quads per column up to a 16-chunk view. Larger or denser
+    /// views grow normally.
+    pub fn prepare_terrain_uploads(&mut self, radius: i32) {
+        if self.info.backend != wgpu::Backend::BrowserWebGpu {
+            return;
+        }
+        let columns = (2 * radius.clamp(1, 16) as u64).pow(2);
+        let solid_slots = columns * 8192;
+        let translucent = columns * 512;
+        if let Some(arena) = &mut self.translucent_arena {
+            self.arena.set_initial_capacity(solid_slots);
+            arena.set_initial_capacity(translucent * 4);
+        } else {
+            self.arena
+                .set_initial_capacity(solid_slots + translucent * 4);
+        }
+        self.sorted_indices.set_initial_capacity(translucent * 6);
+    }
     /// Section `key`'s quads in, from `mesh`; whether the section has them now, a section
     /// with no quads counting (there is nothing to draw). False when the arena had no room
     /// for them: the mesh is gone once the game frees it, so the section is remembered here

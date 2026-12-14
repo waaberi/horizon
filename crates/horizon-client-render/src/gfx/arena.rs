@@ -553,6 +553,12 @@ impl Arena {
     pub fn stride(&self) -> u64 {
         self.stride
     }
+    /// Size the first page on demand. A change in view distance never
+    /// reallocates a live page. Allocation still honors the device limit
+    /// and retries with just the requested section when memory is tight.
+    pub(super) fn set_initial_capacity(&mut self, slots: u64) {
+        self.initial_capacity = Self::span(slots).min(self.page_limit);
+    }
     /// Vertices in `page`'s ranges in use (as `span` rounds them).
     pub fn used(&self, page: u32) -> u64 {
         let page = self.pages[page as usize].as_ref().expect("live arena page");
