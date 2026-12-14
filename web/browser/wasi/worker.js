@@ -1,13 +1,13 @@
 // IndexedDB lives on the file worker too, so writes can complete even when
 // every WebAssembly worker is blocked in fd_sync.
 import { mount, PAGE } from './files.js';
+import { describeError } from './index.js';
 import { readAssets } from './resources.js';
 
 let invoke, persisted, media, sockets, db, releaseLock, timer, pending;
 // A region commits sectors first, then its header. Keep short files inline
 // and store the tail in pages, so neither sync copies an entire large region.
 let dirty = new Map();
-const describe = error => error.stack || error.message || String(error);
 
 function records(range) {
   return new Promise((resolve, reject) => {
@@ -64,7 +64,7 @@ function changed(path, file, range) {
     for (let i = Math.max(1, Math.floor(range[0] / PAGE)); i * PAGE < range[1]; i++) pages.add(i);
   }
   timer ??= setTimeout(() => {
-    flush().catch(error => postMessage({ error: describe(error) }));
+    flush().catch(error => postMessage({ error: describeError(error) }));
   }, 250);
 }
 
@@ -150,7 +150,7 @@ function connect(port) {
       if (op === 'net') result = -3;
       else {
         result = error.name === 'QuotaExceededError' ? 51 : 29; // NOSPC, IO
-        postMessage({ error: op + ': ' + describe(error) });
+        postMessage({ error: op + ': ' + describeError(error) });
       }
     }
     Atomics.store(reply, 0, result);
@@ -193,6 +193,6 @@ self.onmessage = async ({ data }) => {
     }
     postMessage({ id });
   } catch (error) {
-    postMessage({ id, error: describe(error) });
+    postMessage({ id, error: describeError(error) });
   }
 };

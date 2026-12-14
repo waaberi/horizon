@@ -1,6 +1,6 @@
 // One WASI instance per Rust thread. All of them see the same linear memory,
 // descriptor table and mixer. Only the renderer owns the WebGPU device.
-import { createWasi, WasiExit } from './wasi/index.js';
+import { createWasi, describeError, WasiExit } from './wasi/index.js';
 import { windowImports } from './window/host.js';
 import { audioImports } from './audio/index.js';
 import { createGpu } from './gpu/index.js';
@@ -45,7 +45,7 @@ async function run({ module, memory, ids, port, pack, index, canvas, powerPrefer
       // FIFO on native limits the queue depth. requestAnimationFrame alone
       // doesn't, especially when the GPU is slower than the monitor.
       const current = present(window.vsync);
-      current.catch(error => postMessage({ error: String(error) }));
+      current.catch(error => postMessage({ error: describeError(error) }));
       await (previous ?? current);
       if (!previous) {
         // The window can finish building the renderer behind the loading
@@ -62,7 +62,8 @@ async function run({ module, memory, ids, port, pack, index, canvas, powerPrefer
   if (canvas) {
     await WebAssembly.promising(instance.exports._start)();
   } else {
-    await WebAssembly.promising(instance.exports.wasi_thread_start)(tid, arg);
+    // Helper threads have only synchronous imports, including GPU releases.
+    instance.exports.wasi_thread_start(tid, arg);
   }
 }
 
@@ -74,7 +75,7 @@ addEventListener('message', async ({ data }) => {
     postMessage({ done: true });
   } catch (error) {
     if (error instanceof WasiExit) postMessage({ exit: error.code });
-    else postMessage({ error: error.stack || String(error) });
+    else postMessage({ error: describeError(error) });
   } finally {
     data.port.close();
   }

@@ -150,7 +150,7 @@ export function attachWindow(canvas, worker, renderScale = 1) {
     if (msg.visible !== undefined) visible = msg.visible;
     if (msg.shortcuts) keyboard.update(msg.shortcuts);
     if (msg.capture !== undefined) {
-      wantsLock = msg.capture;
+      wantsLock = msg.capture && typeof canvas.requestPointerLock === 'function';
       // Escape doesn't grant transient activation. A game that released
       // the pointer itself can request it again when resuming with Escape.
       if (wantsLock && (canRelock || navigator.userActivation.isActive)) {
@@ -185,6 +185,10 @@ export function attachWindow(canvas, worker, renderScale = 1) {
 }
 
 export function windowImports({ memory, canvas, repaintOverdue, pageReady }) {
+  function outsideRenderer() {
+    throw new Error('Window wait called outside the rendering worker');
+  }
+  const suspend = fn => canvas ? new WebAssembly.Suspending(fn) : outsideRenderer;
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const text = (p, n) => decoder.decode(new Uint8Array(memory.buffer, p >>> 0, n).slice());
@@ -226,8 +230,8 @@ export function windowImports({ memory, canvas, repaintOverdue, pageReady }) {
     window_copy: (p, n) => send({ copy: text(p, n) }),
     window_rumble: (duration, strongMagnitude, weakMagnitude) =>
       send({ rumble: { duration, strongMagnitude, weakMagnitude } }),
-    window_wait_for_page: new WebAssembly.Suspending(() => pageReady),
-    window_frame: new WebAssembly.Suspending(async (ptr, capacity, vsync = true) => {
+    window_wait_for_page: suspend(() => pageReady),
+    window_frame: suspend(async (ptr, capacity, vsync = true) => {
       state.vsync = Boolean(vsync || !state.focused || state.hidden);
       await new Promise(resolve => {
         // Yield to an overdue repaint before producing more frames for it.

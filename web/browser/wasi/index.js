@@ -86,6 +86,15 @@ export async function startFileSystem({
   };
 }
 
+// The page shows only the first line. Firefox and Safari can omit the
+// error message from the stack, leaving just the worker's frame names.
+export function describeError(error) {
+  const message = String(error);
+  const stack = error?.stack;
+  if (!stack) return message;
+  return stack.startsWith(message) ? stack : `${message}\n${stack}`;
+}
+
 export class WasiExit extends Error {
   constructor(code) {
     super(`WASI exit ${code}`);
