@@ -1,5 +1,11 @@
 //! Run by wasi.mjs in a browser. Exercise the actual WASI libc and Rust standard
 //! library across dedicated workers, including a second mount of the save.
+#[path = "../../crates/horizon-threads/src/wasi_allocator.rs"]
+mod wasi_allocator;
+
+#[global_allocator]
+static ALLOCATOR: wasi_allocator::WasiAllocator = wasi_allocator::WasiAllocator;
+
 use std::{
     env, fs,
     io::{Read, Seek, SeekFrom, Write},
@@ -61,6 +67,28 @@ fn server_pack(online: bool) {
     assert_eq!(body, b"PK\x03\x04test");
 }
 
+// Rust sends heap allocations between workers, including workers that have
+// already exited. Resize live, distinct buffers across the small-block boundary.
+fn worker_allocations() {
+    let blocks: Vec<_> = (1..=128u8).map(|n| vec![n; n as usize]).collect();
+    let blocks = thread::spawn(move || {
+        let mut blocks = blocks;
+        for bytes in &mut blocks {
+            bytes.resize(1024, 0);
+        }
+        wasi_allocator::release();
+        blocks
+    })
+    .join()
+    .unwrap();
+    for (i, mut bytes) in blocks.into_iter().enumerate() {
+        assert!(bytes[i + 1..].iter().all(|&b| b == 0));
+        bytes.truncate(i + 1);
+        bytes.shrink_to_fit();
+        assert!(bytes.iter().all(|&b| b == (i + 1) as u8));
+    }
+}
+
 fn main() {
     env::set_current_dir("/game").unwrap();
     assert_eq!(env::current_dir().unwrap(), Path::new("/game"));
@@ -72,6 +100,7 @@ fn main() {
     let mode = env::args().nth(1).unwrap();
     server_pack(mode == "create");
     if mode == "create" {
+        worker_allocations();
         assert!(fs::read("/resources/retry.ogg").is_err());
         assert_eq!(fs::read("/resources/retry.ogg").unwrap(), b"full");
         let asset = fs::File::open("/resources/test").unwrap();

@@ -11,7 +11,7 @@ resolver = "3"
 
 [dependencies]
 horizon-protocol = { path = "../../../crates/horizon-protocol" }
-horizon-client = { path = "../../../crates/horizon-client", default-features = false, features = ["system-allocator"] }
+horizon-client = { path = "../../../crates/horizon-client", default-features = false }
 horizon-core = { path = "../../../crates/horizon-core" }
 horizon-engine-slots = { path = "../../../crates/horizon-engine-slots" }
 mod-vocab = { package = "horizon-mod-vocab", path = "../../../crates/horizon-mod-vocab" }

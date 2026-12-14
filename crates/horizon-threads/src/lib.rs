@@ -870,11 +870,14 @@ pub fn catch_stop_signals() {
 #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
 pub fn catch_stop_signals() {}
 
-// WASI threads already share libc's heap. Native mimalloc needs OS virtual memory.
+// Native mimalloc needs OS virtual memory. WASI workers use a bounded
+// per-thread cache over their shared libc heap instead.
 #[cfg(not(target_os = "wasi"))]
 use mimalloc::MiMalloc as BackingAlloc;
 #[cfg(target_os = "wasi")]
-use std::alloc::System as BackingAlloc;
+mod wasi_allocator;
+#[cfg(target_os = "wasi")]
+use wasi_allocator::WasiAllocator as BackingAlloc;
 
 /// The game's global allocator (`#[global_allocator]` in `horizon-client`'s library).
 /// World generation, meshing and the tick allocate and free small blocks on
@@ -1217,7 +1220,10 @@ fn release() {
 }
 
 #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_vendor = "apple")))]
-fn release() {}
+fn release() {
+    #[cfg(target_os = "wasi")]
+    wasi_allocator::release();
+}
 
 /// The REPARSE_DATA_BUFFER of a mount point naming `name` (UTF-16, `\??\` prefixed). The length
 /// fields are 16 bits: a name too long for them is an error, so the caller copies instead.
