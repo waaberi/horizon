@@ -343,6 +343,10 @@ rustup target add wasm32-wasip1-threads
 python3 tools/browser.py
 ```
 
+If you installed a separate compiler in `.local/web-sdk/bin`, the build
+uses it unless you set `RUSTC`. Put that directory first on `PATH` to use
+the same toolchain for the component tests.
+
 The default command builds and serves. For playing or measuring performance,
 use `python3 tools/browser.py --release`. Release builds enable WebAssembly
 SIMD and thin link-time optimization, which takes longer to compile.
@@ -428,8 +432,8 @@ increase memory pressure.
 
 ## Verify
 
-Install the test dependencies and choose a Chromium executable with WebGPU.
-Run the commands below from the checkout after a build.
+Use a version of Node.js with `import.meta.dirname` support and a Chromium
+executable with WebGPU. Run these commands from the checkout after a build.
 
 ```sh
 npm ci --prefix tools/browser-tests
