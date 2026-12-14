@@ -91,8 +91,10 @@ await withBrowser(files, async page => {
     const clipboardData = new DataTransfer();
     clipboardData.setData('text/plain', 'é漢');
     window.dispatchEvent(new ClipboardEvent('paste', {clipboardData}));
+    document.querySelector('canvas').dispatchEvent(new CompositionEvent('compositionend', {data:'世界'}));
   });
   await expect('paste é漢');
+  await expect('commit 世界');
   await page.setViewportSize({width:900, height:625});
   await expect('size 1800x1250 @2');
   await page.evaluate(() => {

@@ -59,6 +59,7 @@ impl ApplicationHandler for Probe {
                 ..
             } if y > 0. => println!("wheel up"),
             WindowEvent::ModifiersChanged(mods) if mods.state().shift_key() => println!("shift"),
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => println!("commit {text}"),
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;

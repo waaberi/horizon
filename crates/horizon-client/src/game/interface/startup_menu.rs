@@ -4,7 +4,7 @@ use super::event_loop::EventLoopCtl;
 use super::key_focus::{self, Act};
 use super::*;
 use horizon_client::{
-    clipboard::{self, AppendSelection, SystemClipboard},
+    clipboard::{self, SystemClipboard},
     options_ui::{Event, OptionsUi, Page},
     widgets::{Kind, Target},
 };
@@ -24,7 +24,6 @@ pub(super) struct StartupMenu {
     physical_keys: HashSet<KeyCode>,
     dragging: bool,
     clipboard: SystemClipboard,
-    selection: AppendSelection,
     /// Narrator candidate, admitted only once Game can supply a ClientHost.
     pending_narrator_toast: Option<horizon_client::toasts::SystemToast>,
     /// The screens' narration, handed to the game with the title (which
@@ -73,14 +72,12 @@ fn quick_play_server(saves: &std::path::Path, address: &str, name: String) -> Pe
 
 impl StartupMenu {
     fn text_field_focused(&mut self) -> bool {
-        if self.options_open {
-            self.options.typing()
-        } else if self.win.is_some() || self.pending.is_some() {
+        if self.win.is_some() || self.pending.is_some() {
             false
+        } else if self.options_open {
+            self.options.typing()
         } else {
-            self.title
-                .as_mut()
-                .is_some_and(|t| t.has_caret_field() || t.focused_field().is_some())
+            self.title.as_mut().is_some_and(Title::has_caret_field)
         }
     }
 
@@ -199,7 +196,6 @@ impl StartupMenu {
         game.modifiers = self.modifiers;
         game.physical_keys = std::mem::take(&mut self.physical_keys);
         game.clipboard = std::mem::take(&mut self.clipboard);
-        game.text_selection = std::mem::take(&mut self.selection);
         game.narrator_toast = self
             .pending_narrator_toast
             .take()
@@ -340,14 +336,6 @@ impl StartupMenu {
         if let Some(shortcut) = shortcut {
             if title.has_caret_field() {
                 title.field_shortcut(shortcut, &mut self.clipboard);
-            } else if let Some((id, value, max)) = title.focused_field()
-                && self
-                    .selection
-                    .apply(id, value, shortcut, &mut self.clipboard, |v, t| {
-                        clipboard::append_limited(v, t, max)
-                    })
-            {
-                title.search_changed();
             }
             return Action::None;
         }
@@ -405,18 +393,7 @@ impl StartupMenu {
                 title.arrow_key(key, viewport, self.modifiers.shift_key());
             }
             _ => {
-                let cleared = !title.has_caret_field()
-                    && title
-                        .focused_field()
-                        .is_some_and(|(id, value, _)| self.selection.take(id, value));
-                if cleared {
-                    title.search_changed();
-                }
-                if event.physical_key == PhysicalKey::Code(KeyCode::Backspace) {
-                    if !cleared {
-                        title.backspace();
-                    }
-                } else if let Some(text) = &event.text {
+                if let Some(text) = &event.text {
                     title.type_text(text);
                 }
             }
@@ -1016,10 +993,7 @@ impl Loading {
         let (typing, rows_take_enter) = if self.menu.options_open {
             (self.menu.options.typing(), false)
         } else if let Some(title) = &mut self.menu.title {
-            (
-                title.has_caret_field() || title.focused_field().is_some(),
-                title.list_focused(),
-            )
+            (title.has_caret_field(), title.list_focused())
         } else {
             (false, false)
         };
@@ -1369,6 +1343,17 @@ impl Loading {
                     title.scroll_worlds(amount, self.menu.cursor, (batch.width, batch.height));
                 }
             }
+            WindowEvent::Ime(winit::event::Ime::Commit(text))
+                if !text.is_empty() && self.menu.text_field_focused() =>
+            {
+                if self.menu.options_open {
+                    self.menu
+                        .options
+                        .type_text(&self.gui.as_ref().unwrap().atlas, &text);
+                } else if let Some(title) = &mut self.menu.title {
+                    title.type_text(&text);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Released && self.menu.options_open =>
             {
@@ -1582,6 +1567,12 @@ pub(super) fn list_menu_mods(mods: &mut horizon_client::mod_list::ModList) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Loop;
+    impl EventLoopCtl for Loop {
+        fn exit(&self) {}
+        fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
+    }
 
     #[test]
     #[ignore = "daily"]
@@ -1929,11 +1920,6 @@ mod tests {
         let previous_dir = std::env::current_dir().unwrap();
         let scratch = tempfile::tempdir().unwrap();
         std::env::set_current_dir(scratch.path()).unwrap();
-        struct Loop;
-        impl EventLoopCtl for Loop {
-            fn exit(&self) {}
-            fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
-        }
         let root =
             PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").expect("prepared resources"));
         let game_dir = std::env::current_dir().unwrap();
@@ -2083,14 +2069,20 @@ mod tests {
             focus: 0,
             options: Default::default(),
         };
-        title.type_text("My world");
+        title.type_text("My ");
+        loading
+            .menu_event(
+                &Loop,
+                WindowEvent::Ime(winit::event::Ime::Commit("世界".into())),
+            )
+            .unwrap();
         loading.set_ui(gui(&root), root).unwrap();
         let action = loading.menu.title.as_ref().unwrap().create_action();
         loading.menu.queue_entry(action, "Player".into());
         assert!(
             matches!(&loading.menu.pending, Some(PendingWorldEntry::Local {
             name: Some(name), seed: Some(42), creative: true, create: Some(_), ..
-        }) if name == "My world")
+        }) if name == "My 世界")
         );
         let mut batch = HudBatch::scratch([1280, 720]);
         loading.draw_menu(&mut batch);
