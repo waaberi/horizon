@@ -56,7 +56,7 @@ fn real_rail_mips_do_not_change_with_larger_array_layers() {
 #[test]
 fn prepared_texture_uploads_preserve_layer_order_and_settings() {
     let size = 4;
-    let layers = 5;
+    let layers = 7;
     let pixels: Vec<u8> = (0..size * size * layers)
         .flat_map(|i| [i as u8, (i * 3) as u8, 99, if i % 3 == 0 { 0 } else { 255 }])
         .collect();
@@ -71,40 +71,32 @@ fn prepared_texture_uploads_preserve_layer_order_and_settings() {
         })
         .collect();
     let border = [20, 30, 40, 128].repeat(16);
-    let expected = mip_chain(&pixels, size, &settings, 0, layers);
-    // A partial final array and an exact boundary exercise the global
-    // layer offset used to select each sprite's mipmap settings.
-    for split in [1, 2, 5, 8] {
-        let prepared =
-            PreparedTextures::with_split(&pixels, size, layers, &settings, (&border, size), split);
-        assert_eq!(prepared.sprites.len(), layers.div_ceil(split) as usize);
-        let actual: Vec<_> = prepared
-            .sprites
-            .iter()
-            .flat_map(|(bytes, levels)| {
-                assert_eq!(*levels, expected.1);
-                bytes.iter().copied()
-            })
-            .collect();
-        assert_eq!(actual, expected.0);
-        assert_eq!(prepared.forcefield, mip_chain(&border, size, &[], 0, 1));
-        // Chains cut before the adapter was known, cut again for it.
-        for to in [1, 2, 3, 5, 8] {
-            let direct =
-                PreparedTextures::with_split(&pixels, size, layers, &settings, (&border, size), to);
-            let resplit = PreparedTextures::with_split(
-                &pixels,
-                size,
-                layers,
-                &settings,
-                (&border, size),
-                split,
-            )
-            .resplit(layers, to);
-            assert_eq!(resplit.split, to);
-            assert_eq!(resplit.sprites, direct.sprites, "{split} -> {to}");
+    let prepared = PreparedTextures::new(&pixels, size, layers, &settings, (&border, size));
+    assert_eq!(prepared.sprites.1, 3);
+    assert_eq!(prepared.forcefield, mip_chain(&border, size, &[], 0, 1));
+    let expected: Vec<_> = pixels
+        .chunks_exact(4 * 4 * 4)
+        .enumerate()
+        .flat_map(|(i, pixels)| mip_chain(pixels, size, &settings, i as u32, 1).0)
+        .collect();
+    const STRIDE: usize = (4 * 4 + 2 * 2 + 1) * 4;
+    // Exact and partial arrays, including GL's extra layers after six and one.
+    for split in [1, 2, 3, 5, 6, 7, 8] {
+        let arrays: Vec<_> = sprite_array_data(&prepared.sprites.0, layers, split, false).collect();
+        assert_eq!(arrays.len(), layers.div_ceil(split) as usize);
+        for ((count, bytes), chunk) in arrays.iter().zip(expected.chunks(split as usize * STRIDE)) {
+            assert_eq!(*count as usize * STRIDE, chunk.len());
+            assert_eq!(bytes.as_ref(), chunk);
         }
     }
+    let mut gl = sprite_array_data(&prepared.sprites.0, layers, 6, true);
+    for (count, data) in [(7, &expected[..6 * STRIDE]), (2, &expected[6 * STRIDE..])] {
+        let (depth, bytes) = gl.next().unwrap();
+        assert_eq!(depth, count);
+        assert_eq!(&bytes[..data.len()], data);
+        assert_eq!(&bytes[data.len()..], &[0; STRIDE]);
+    }
+    assert!(gl.next().is_none());
 }
 
 /// The chains are made a chunk of layers at a time, each on its own thread. Their

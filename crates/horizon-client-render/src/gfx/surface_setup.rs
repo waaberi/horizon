@@ -314,7 +314,7 @@ pub(super) async fn open_adapter(
         configured,
     })
 }
-/// Logs a sprite split below the CPU's (the GPU's limit), and warns when Metal's arrays grew
+/// Logs a smaller GPU-imposed sprite split, and warns when Metal's arrays grew
 /// past 512 layers (#12155), so a big pack's texture-corruption report ties to it (#8471).
 pub(super) fn log_sprite_split(info: &wgpu::AdapterInfo, split: u32, layers: u32) {
     if info.backend == wgpu::Backend::Metal && split > 512 {

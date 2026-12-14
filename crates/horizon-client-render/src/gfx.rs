@@ -14,6 +14,7 @@ use crate::{
 use glam::Vec4;
 use glam::{DVec3, Mat4, Vec3};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     path::PathBuf,
     sync::Arc,
@@ -2407,8 +2408,6 @@ pub struct Renderer {
     /// Outcome of the last capture: its summary, or the error.
     pub capture_result: Option<std::result::Result<serde_json::Value, String>>,
 }
-/// Every layer's mip levels, layer major (`first` is the first layer's
-/// index into `settings`), made by `MipmapGenerator`.
 /// Block sprite layers per texture array at most: the
 /// `max_texture_array_layers` of most GPUs. Mods add sprites past it into more
 /// arrays (terrain.wgsl's `sprite`); a GPU with fewer layers per array gets a
@@ -2426,7 +2425,7 @@ fn adapter_requested_split(info: &wgpu::AdapterInfo, asked: Option<u32>, n: u32)
     // Metal can fail on big mipmapped arrays (#8471): 512 layers each, more only for n > 8 x 512.
     asked.or((info.backend == wgpu::Backend::Metal).then(|| n.div_ceil(SPRITE_ARRAYS).max(512)))
 }
-/// The split the CPU mip chains are cut by before the adapter is known.
+/// The split used to budget sprites before the adapter is known.
 pub(crate) fn sprite_split() -> u32 {
     requested_split().unwrap_or(SPRITE_SPLIT)
 }
@@ -2720,12 +2719,10 @@ pub(in crate::gfx) fn terrain_group(
 /// CPU texture uploads prepared by the resource worker. Consumed by renderer
 /// construction so the temporary mip chains are released after GPU upload.
 pub struct PreparedTextures {
-    sprites: Vec<(Vec<u8>, u32)>,
+    sprites: (Vec<u8>, u32),
     /// Filled on the window thread only when the menu and game share the
     /// same UI resources and GPU device.
     loading_atlas: Option<wgpu::Texture>,
-    /// The sprite layers per array `sprites` is cut by.
-    split: u32,
     /// Per block-sprite layer: whether any texel has alpha > 252.
     sprite_has_opaque_alpha: Vec<bool>,
     forcefield: (Vec<u8>, u32),
@@ -2769,48 +2766,20 @@ impl PreparedTextures {
         settings: &[crate::mipmap::Settings],
         forcefield: (&[u8], u32),
     ) -> Self {
-        Self::with_split(pixels, size, layers, settings, forcefield, sprite_split())
-    }
-
-    fn with_split(
-        pixels: &[u8],
-        size: u32,
-        layers: u32,
-        settings: &[crate::mipmap::Settings],
-        forcefield: (&[u8], u32),
-        split: u32,
-    ) -> Self {
-        let layer_bytes = (size * size * 4) as usize;
-        let sprites: Vec<_> = (0..layers.div_ceil(split).max(1))
-            .map(|array| {
-                let first = array * split;
-                let count = layers.saturating_sub(first).clamp(1, split);
-                let start = (first as usize * layer_bytes).min(pixels.len());
-                mip_chain(&pixels[start..], size, settings, first, count)
-            })
-            .collect();
+        let sprites = mip_chain(pixels, size, settings, 0, layers.max(1));
         // Scan the uploaded chains, not the base pixels: a mip level's alpha
         // can exceed the base level's (cutout strategies scale and bias alpha
         // towards coverage), and the OIT bounds shader samples those levels.
-        // Each layer's slice of its array's chain holds every level's texels.
-        let levels = size.trailing_zeros() + 1;
-        let chain_bytes: usize = (0..levels).map(|l| layer_bytes >> (2 * l)).sum();
-        let stride = split.max(1) as usize;
-        let sprite_has_opaque_alpha = (0..layers as usize)
-            .map(|layer| {
-                let (array, within) = (layer / stride, layer % stride);
-                sprites
-                    .get(array)
-                    .and_then(|(chain, _)| {
-                        chain.get(within * chain_bytes..(within + 1) * chain_bytes)
-                    })
-                    .is_some_and(|slice| slice.as_chunks::<4>().0.iter().any(|p| p[3] > 252))
-            })
+        let chain_bytes = sprites.0.len() / layers.max(1) as usize;
+        let sprite_has_opaque_alpha = sprites
+            .0
+            .chunks_exact(chain_bytes)
+            .take(layers as usize)
+            .map(|chain| chain.as_chunks::<4>().0.iter().any(|p| p[3] > 252))
             .collect();
         Self {
             sprites,
             loading_atlas: None,
-            split,
             sprite_has_opaque_alpha,
             forcefield: mip_chain(forcefield.0, forcefield.1, &[], 0, 1),
             pbr: None,
@@ -2831,31 +2800,34 @@ impl PreparedTextures {
         }
         self
     }
-
-    /// The same mip chains cut by `split` layers per array: chains made before
-    /// the adapter was known, for a GPU with fewer layers per array.
-    fn resplit(mut self, layers: u32, split: u32) -> Self {
-        if self.split == split || layers <= split.min(self.split) {
-            self.split = split;
-            return self;
-        }
-        let levels = self.sprites[0].1;
-        let all: Vec<u8> = self
-            .sprites
-            .drain(..)
-            .flat_map(|(bytes, _)| bytes)
-            .collect();
-        // Every layer's mip levels are contiguous (layer major).
-        let layer_bytes = all.len() / layers as usize;
-        self.sprites = all
-            .chunks(layer_bytes * split as usize)
-            .map(|chunk| (chunk.to_vec(), levels))
-            .collect();
-        self.split = split;
-        self
-    }
 }
 
+/// Keep the layers contiguous until the adapter sets the array size.
+/// Only OpenGL arrays that require extra empty layers need a copy.
+fn sprite_array_data(
+    mips: &[u8],
+    layers: u32,
+    split: u32,
+    gl: bool,
+) -> impl Iterator<Item = (u32, Cow<'_, [u8]>)> {
+    let layers = layers.max(1);
+    let stride = mips.len() / layers as usize;
+    mips.chunks(stride * split.min(layers) as usize)
+        .map(move |bytes| {
+            let used = (bytes.len() / stride) as u32;
+            let count = array_layers(used, gl);
+            if count == used {
+                (count, Cow::Borrowed(bytes))
+            } else {
+                let mut padded = vec![0; stride * count as usize];
+                padded[..bytes.len()].copy_from_slice(bytes);
+                (count, Cow::Owned(padded))
+            }
+        })
+}
+
+/// Every layer's mip levels, layer major (`first` is the first layer's
+/// index into `settings`), made by `MipmapGenerator`.
 fn mip_chain(
     pixels: &[u8],
     size: u32,
@@ -3790,36 +3762,20 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let prepared = match prepared {
-            Some(prepared) => prepared.resplit(layers, split),
-            None => PreparedTextures::with_split(
-                sprite_pixels,
-                sprite_size,
-                layers,
-                sprite_mips,
-                forcefield,
-                split,
-            ),
-        };
-        let mut mip_levels = 1;
+        let prepared = prepared.unwrap_or_else(|| {
+            PreparedTextures::new(sprite_pixels, sprite_size, layers, sprite_mips, forcefield)
+        });
         let gl = adapter.get_info().backend == wgpu::Backend::Gl;
         // Keep every colour layer's companion, split by the same device limit. Native
         // material stages read the first array; terrain packs stitch all of them.
         let pbr_maps = prepared
             .pbr
             .map(|(normals, specular, levels, map_layers, size)| {
-                let layer_bytes = normals.len() / map_layers as usize;
-                (0..map_layers.div_ceil(split))
-                    .map(|array| {
-                        let first = array * split;
-                        let used = (map_layers - first).min(split);
-                        let count = array_layers(used, gl);
-                        [("LabPBR normals", &normals), ("LabPBR specular", &specular)].map(
-                            |(label, data)| {
-                                let start = first as usize * layer_bytes;
-                                let mut data =
-                                    data[start..start + used as usize * layer_bytes].to_vec();
-                                data.resize(layer_bytes * count as usize, 0);
+                sprite_array_data(&normals, map_layers, split, gl)
+                    .zip(sprite_array_data(&specular, map_layers, split, gl))
+                    .map(|(normal, specular)| {
+                        [("LabPBR normals", normal), ("LabPBR specular", specular)].map(
+                            |(label, (count, data))| {
                                 upload::create_texture_with_data(
                                     &device,
                                     &queue,
@@ -3846,17 +3802,9 @@ impl Renderer {
                     })
                     .collect()
             });
-        let sprite_textures: Vec<wgpu::Texture> = prepared
-            .sprites
-            .into_iter()
-            .enumerate()
-            .map(|(array, (mut mips, levels))| {
-                let first = array as u32 * split;
-                let used = layers.saturating_sub(first).clamp(1, split);
-                let count = array_layers(used, gl);
-                // The extra layers are empty.
-                mips.resize(mips.len() / used as usize * count as usize, 0);
-                mip_levels = levels;
+        let (sprites, mip_levels) = prepared.sprites;
+        let sprite_textures: Vec<wgpu::Texture> = sprite_array_data(&sprites, layers, split, gl)
+            .map(|(count, mips)| {
                 upload::create_texture_with_data(
                     &device,
                     &queue,
@@ -3867,7 +3815,7 @@ impl Renderer {
                             height: sprite_size,
                             depth_or_array_layers: count,
                         },
-                        mip_level_count: levels,
+                        mip_level_count: mip_levels,
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
                         format: wgpu::TextureFormat::Rgba8Unorm,
@@ -3882,6 +3830,7 @@ impl Renderer {
                 )
             })
             .collect();
+        drop(sprites);
         let mut sprite_has_opaque_alpha = prepared.sprite_has_opaque_alpha;
         for anim in animations {
             if let Some(slot) = sprite_has_opaque_alpha.get_mut(anim.layer as usize)
