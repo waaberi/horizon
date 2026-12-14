@@ -123,6 +123,12 @@ impl<T: 'static> EventLoop<T> {
             // SAFETY: The host writes at most the provided capacity, while
             // this task is suspended with exclusive ownership of the buffer.
             let n = unsafe { window_frame(buf.as_mut_ptr(), buf.len(), browser::VSYNC.get()) };
+            // The worker returns -1 after a fatal presentation error. End
+            // the loop through LoopExiting so the game can save and quit.
+            if n == usize::MAX {
+                active.exit();
+                break;
+            }
             emit(Event::NewEvents(StartCause::Poll), active);
             if n != 0 {
                 input.dispatch(&buf[..n], |event| emit(event, active));

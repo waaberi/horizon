@@ -184,7 +184,7 @@ export function attachWindow(canvas, worker, renderScale = 1) {
   };
 }
 
-export function windowImports({ memory, canvas, repaintOverdue, pageReady }) {
+export function windowImports({ memory, canvas, repaintOverdue, pageReady, signal }) {
   function outsideRenderer() {
     throw new Error('Window wait called outside the rendering worker');
   }
@@ -250,6 +250,7 @@ export function windowImports({ memory, canvas, repaintOverdue, pageReady }) {
         const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(); }, state.vsync ? 200 : 8);
         const frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
       });
+      if (signal?.aborted) return -1;
       if (!events.length) return 0;
       let count = events.length, bytes;
       for (;;) {

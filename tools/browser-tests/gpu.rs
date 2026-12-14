@@ -289,7 +289,11 @@ fn main() {
             }
         }
     }
+    // wgpu accepts simultaneous immutable views of the same pixel.
+    let first = 4 * (16 * 64 + 16);
+    assert_eq!(read.get_mapped_range(first..first + 4).unwrap()[..], pixel);
     drop(data);
     read.unmap();
+    assert!(read.get_mapped_range(..).is_err());
     assert_eq!(colored, 1600);
 }

@@ -21,7 +21,7 @@ unsafe extern "C" {
     fn map_buffer(buffer: u32, mode: u32, offset: f64, size: usize) -> u32;
     fn work_done() -> u32;
     fn completed() -> i32;
-    fn get_range(buffer: u32, offset: f64, size: usize) -> u32;
+    fn get_range(buffer: u32, offset: f64) -> u32;
     fn read_range(range: u32, bytes: *mut u8, size: usize);
     fn write_range(range: u32, bytes: *const u8, size: usize);
     fn submit(ids: *const u32, count: usize) -> u32;
@@ -181,9 +181,9 @@ impl Handle {
         register(id, callback);
     }
 
-    pub fn range(&self, offset: u64, size: usize) -> Handle {
+    pub fn range(&self, offset: u64) -> Handle {
         // SAFETY: the result is an opaque ID, not a pointer into GPU memory.
-        Handle(unsafe { get_range(self.0, offset as f64, size) })
+        Handle(unsafe { get_range(self.0, offset as f64) })
     }
 
     pub fn read(&self, bytes: &mut [u8]) {

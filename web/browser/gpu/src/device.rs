@@ -1,8 +1,14 @@
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+#[derive(Clone)]
 pub(super) struct Device {
     features: g::Features,
+    state: Arc<State>,
+}
+
+#[derive(Default)]
+struct State {
     scopes: AtomicU32,
     lost: Mutex<Option<BoxDeviceLostCallback>>,
     error: Mutex<Option<Arc<dyn g::UncapturedErrorHandler>>>,
@@ -20,21 +26,21 @@ impl Device {
     pub fn new(features: g::Features) -> Self {
         Self {
             features,
-            scopes: AtomicU32::new(0),
-            lost: Mutex::new(None),
-            error: Mutex::new(None),
+            state: Arc::default(),
         }
     }
 
-    fn events(&self) {
+    // Normal frames submit work without an explicit Device::poll.
+    pub(super) fn deliver_callbacks(&self) {
+        bridge::poll();
         while let Some(message) = bridge::next_event() {
             if let Some(reason) = message.strip_prefix("lost:") {
-                let callback = self.lost.lock().unwrap().take();
+                let callback = self.state.lost.lock().unwrap().take();
                 if let Some(callback) = callback {
                     callback(g::DeviceLostReason::Unknown, reason.to_owned());
                 }
             } else {
-                let handler = self.error.lock().unwrap().clone();
+                let handler = self.state.error.lock().unwrap().clone();
                 if let Some(handler) = handler {
                     handler(web_error(message));
                 }
@@ -245,10 +251,10 @@ impl DeviceInterface for Device {
     }
 
     fn set_device_lost_callback(&self, f: BoxDeviceLostCallback) {
-        *self.lost.lock().unwrap() = Some(f);
+        *self.state.lost.lock().unwrap() = Some(f);
     }
     fn on_uncaptured_error(&self, f: Arc<dyn g::UncapturedErrorHandler>) {
-        *self.error.lock().unwrap() = Some(f);
+        *self.state.error.lock().unwrap() = Some(f);
     }
     fn push_error_scope(&self, filter: g::ErrorFilter) -> u32 {
         let kind = match filter {
@@ -257,10 +263,10 @@ impl DeviceInterface for Device {
             g::ErrorFilter::Internal => "internal",
         };
         call(0, ("pushErrorScope", kind));
-        self.scopes.fetch_add(1, Ordering::Relaxed)
+        self.state.scopes.fetch_add(1, Ordering::Relaxed)
     }
     fn pop_error_scope(&self, index: u32) -> Pin<Box<dyn PopErrorScopeFuture>> {
-        assert_eq!(self.scopes.fetch_sub(1, Ordering::Relaxed), index + 1);
+        assert_eq!(self.state.scopes.fetch_sub(1, Ordering::Relaxed), index + 1);
         // wgpu pops immediately, even for a dropped future. Only reading
         // the result needs to suspend the worker.
         let scope = call(0, ["popErrorScope"]);
@@ -285,8 +291,7 @@ impl DeviceInterface for Device {
                 }
             }
         };
-        bridge::poll();
-        self.events();
+        self.deliver_callbacks();
         Ok(status)
     }
     fn get_internal_counters(&self) -> g::InternalCounters {

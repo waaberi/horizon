@@ -132,8 +132,8 @@ impl AdapterInterface for Host {
     fn request_device(&self, spec: &g::DeviceDescriptor<'_>) -> Pin<Box<dyn RequestDeviceFuture>> {
         let device = device::Device::new(spec.required_features);
         Box::pin(std::future::ready(Ok((
-            DispatchDevice::custom(device),
-            DispatchQueue::custom(Host),
+            DispatchDevice::custom(device.clone()),
+            DispatchQueue::custom(device),
         ))))
     }
     fn is_surface_supported(&self, _: &DispatchSurface) -> bool {
@@ -211,7 +211,7 @@ impl SurfaceOutputDetailInterface for Host {
     fn texture_release(&self) {}
 }
 
-impl QueueInterface for Host {
+impl QueueInterface for device::Device {
     fn write_buffer(&self, buffer: &DispatchBuffer, offset: u64, data: &[u8]) {
         bridge::upload_buffer(id!(buffer), offset, data);
     }
@@ -250,7 +250,7 @@ impl QueueInterface for Host {
         let buffers: Vec<_> = buffers.collect();
         let ids: Vec<_> = buffers.iter().map(|buffer| id!(buffer)).collect();
         let submission = bridge::send(&ids);
-        bridge::poll();
+        self.deliver_callbacks();
         submission
     }
     fn get_timestamp_period(&self) -> f32 {
@@ -326,7 +326,7 @@ impl BufferInterface for Handle {
     ) -> Result<DispatchBufferMappedRange, g::MapRangeError> {
         let len = (range.end - range.start) as usize;
         Ok(DispatchBufferMappedRange::custom(Mapping {
-            handle: self.range(range.start, len),
+            handle: self.range(range.start),
             bytes: OnceLock::new(),
             len,
             written: false,

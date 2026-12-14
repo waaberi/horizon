@@ -86,7 +86,7 @@ function copiedFrames(device, display) {
   }
 }
 
-export async function createGpu({ canvas, memory, release, display, powerPreference = "high-performance" }) {
+export async function createGpu({ canvas, memory, release, display, fail = reportError, powerPreference = "high-performance" }) {
   if (!canvas) {
     return {
       horizon_gpu: new Proxy({}, {
@@ -140,8 +140,8 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
     events.push(message);
   });
   device.lost.then(reason => {
-    console.error("WebGPU device lost", reason.message);
     events.push(`lost:${reason.message}`);
+    fail(new Error(`WebGPU device lost: ${reason.message}`));
   });
 
   let next = 1;
@@ -169,6 +169,21 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
     const value = objects.get(id >>> 0);
     if (value === undefined) throw new Error(`WebGPU handle ${id} is no longer live`);
     return value;
+  }
+
+  // WebGPU forbids overlapping getMappedRange calls, even for two reads.
+  // Share a single mapping until unmap, including nonzero mapAsync offsets.
+  const mappings = new WeakMap();
+  function mapView(buffer, offset, size) {
+    const view = { offset, data: buffer.getMappedRange(offset, size) };
+    mappings.set(buffer, view);
+    return view;
+  }
+  function mappedBytes(range, size) {
+    const { buffer, offset } = get(range);
+    // Mapped-at-creation buffers have no mapAsync callback.
+    const view = mappings.get(buffer) ?? mapView(buffer, 0, buffer.size);
+    return new Uint8Array(view.data, offset - view.offset, size >>> 0);
   }
 
   const decoder = new TextDecoder();
@@ -238,15 +253,20 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
   const copy = display && copiedFrames(device, display);
   function paint(texture) {
     if (copy) return copy(texture);
-    const commands = device.createCommandEncoder();
-    commands.copyTextureToTexture(
-      { texture }, { texture: context.getCurrentTexture() }, [texture.width, texture.height],
-    );
-    device.queue.submit([commands.finish()]);
+    try {
+      const commands = device.createCommandEncoder();
+      commands.copyTextureToTexture(
+        { texture }, { texture: context.getCurrentTexture() }, [texture.width, texture.height],
+      );
+      device.queue.submit([commands.finish()]);
+    } catch (error) {
+      // Canvas acquisition can fail synchronously, before the queue fence.
+      fail(error);
+    }
   }
   function paintLatest() {
     repaint = undefined;
-    paint(latest)?.catch(reportError);
+    paint(latest)?.catch(fail);
   }
   function present(vsync = true) {
     if (vsync) {
@@ -298,7 +318,9 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
         return 0;
       }
       if (method === "getCurrentTexture") return keep(surface);
-      return keep(get(target)[method](...args));
+      const object = get(target);
+      if (method === "unmap" || method === "destroy") mappings.delete(object);
+      return keep(object[method](...args));
     },
     release: id => { objects.delete(id >>> 0); },
     write_buffer: (buffer, offset, ptr, size) => device.queue.writeBuffer(get(buffer), offset, bytes(ptr, size)),
@@ -306,10 +328,17 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
       const [texture, layout, extent] = message(ptr, size);
       device.queue.writeTexture(texture, bytes(data, len), layout, extent);
     },
-    map_buffer: (buffer, mode, offset, size) => track(get(buffer).mapAsync(mode, offset, size >>> 0)),
-    get_range: (buffer, offset, size) => keep(new Uint8Array(get(buffer).getMappedRange(offset, size >>> 0))),
-    read_range: (range, ptr, size) => bytes(ptr, size).set(get(range)),
-    write_range: (range, ptr, size) => get(range).set(bytes(ptr, size)),
+    map_buffer(id, mode, offset, size) {
+      const buffer = get(id);
+      return track(buffer.mapAsync(mode, offset, size >>> 0).then(() => {
+        mapView(buffer, offset, size >>> 0);
+      }));
+    },
+    // wgpu validates a requested range after creating its handle. Access
+    // the bytes only once that validation has succeeded.
+    get_range: (id, offset) => keep({ buffer: get(id), offset }),
+    read_range: (range, ptr, size) => bytes(ptr, size).set(mappedBytes(range, size)),
+    write_range: (range, ptr, size) => mappedBytes(range, size).set(bytes(ptr, size)),
     submit(ptr, count) {
       device.queue.submit(Array.from(words(ptr, count), get));
       const index = ++submission;
