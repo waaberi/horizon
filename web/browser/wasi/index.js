@@ -1,24 +1,32 @@
 // Each game thread receives a port to the same filesystem worker.
 export async function startFileSystem({
-  memory, multiplayer = false, database = 'horizon-local', onError = console.error, onDownload, onProgress,
+  memory, multiplayer = false, database = 'horizon-local', signal: launch,
+  onError = console.error, onDownload, onProgress,
 }) {
+  launch?.throwIfAborted();
   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
   const pending = new Map();
   const lifetime = new AbortController();
+  const { signal } = lifetime;
   function warnBeforeLeaving(event) { event.preventDefault(); }
   let sequence = 0;
-  let failure;
-  worker.onerror = event => {
-    failure = new Error(event.message || 'Filesystem worker stopped');
-    for (const { reject } of pending.values()) reject(failure);
+  function terminate(error) {
+    if (signal.aborted) return;
+    lifetime.abort(error);
+    worker.terminate();
+    for (const { reject } of pending.values()) reject(error);
     pending.clear();
-    onError(failure);
+  }
+  worker.onerror = event => {
+    const error = new Error(event.message || 'Filesystem worker stopped');
+    terminate(error);
+    onError(error);
   };
   worker.onmessage = ({ data: { id, error, file, worldOpen, progress, bundle } }) => {
     if (progress) return onProgress?.(progress);
     if (file) return onDownload?.(file);
     if (worldOpen !== undefined) {
-      if (worldOpen) globalThis.addEventListener('beforeunload', warnBeforeLeaving, { signal: lifetime.signal });
+      if (worldOpen) globalThis.addEventListener('beforeunload', warnBeforeLeaving, { signal });
       else globalThis.removeEventListener('beforeunload', warnBeforeLeaving);
       return;
     }
@@ -30,22 +38,29 @@ export async function startFileSystem({
   };
   function request(op, params = {}) {
     return new Promise((resolve, reject) => {
-      if (failure) return reject(failure);
+      signal.throwIfAborted();
       const id = ++sequence;
       pending.set(id, { resolve, reject });
       worker.postMessage({ id, op, ...params });
     });
   }
   let bundle;
+  // A failed launch can cancel an unfinished pack download. Once mounted,
+  // only close() can stop the worker after its final save.
+  const cancelMount = () => terminate(launch.reason);
+  launch?.addEventListener('abort', cancelMount);
   try {
     bundle = await request('mount', { memory, database, multiplayer });
   } catch (error) {
-    worker.terminate();
+    terminate(error);
     throw error;
+  } finally {
+    launch?.removeEventListener('abort', cancelMount);
   }
   if (typeof document !== 'undefined') {
-    const { signal } = lifetime;
-    const checkpoint = () => request('flush').catch(onError);
+    const checkpoint = () => request('flush').catch(error => {
+      if (!signal.aborted) onError(error);
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) checkpoint();
     }, { signal });
@@ -55,7 +70,7 @@ export async function startFileSystem({
     ...bundle,
     preload: () => request('preload'),
     connect() {
-      if (failure) throw failure;
+      signal.throwIfAborted();
       const { port1, port2 } = new MessageChannel();
       worker.postMessage({ op: 'connect', port: port1 }, [port1]);
       return port2;
@@ -65,9 +80,7 @@ export async function startFileSystem({
       try {
         await request('close');
       } finally {
-        lifetime.abort();
-        failure = new Error('Filesystem closed');
-        worker.terminate();
+        terminate(new Error('Filesystem closed'));
       }
     },
   };

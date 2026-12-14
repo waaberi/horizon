@@ -91,35 +91,33 @@ async function start() {
   };
   const workers = new Set();
   const idle = [];
-  let root, detach, stopped = false;
-  let fs, url;
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  let root, detach, fs, url, module;
   const audio = await createAudio();
-  let module;
   const opening = startFileSystem({
-    memory, multiplayer, onError: stop,
+    memory, multiplayer, signal, onError: stop,
     onDownload: download, onProgress: showProgress,
   });
   async function stop(error) {
-    if (stopped) return;
-    stopped = true;
+    if (signal.aborted) return;
+    lifetime.abort();
     detach?.();
     for (const worker of workers) worker.terminate();
     workers.clear();
     idle.length = 0;
     if (url) URL.revokeObjectURL(url);
-    try {
-      await Promise.all([opening.then(files => files.close()), audio.close()]);
-    } catch (e) {
-      error ??= e;
-    }
-    finish(error);
+    const [storage, sound] = await Promise.allSettled([
+      opening.then(files => files.close()), audio.close(),
+    ]);
+    finish(error ?? storage.reason ?? sound.reason);
   }
   function createWorker(name) {
     const worker = new Worker(url, { type: 'module', name });
     workers.add(worker);
     worker.onerror = e => stop(new Error(e.message || 'A game worker stopped'));
     worker.onmessage = ({ data }) => {
-      if (stopped || data.horizonWindow) return;
+      if (signal.aborted || data.horizonWindow) return;
       if (data.pixels) {
         const { pixels, width, stride } = data;
         // The buffer includes WebGPU row padding. Clip it to this frame's
@@ -152,7 +150,7 @@ async function start() {
     return worker;
   }
   function spawn({ canvas: surface, tid, arg }) {
-    if (stopped) return;
+    if (signal.aborted) return;
     // Only the worker is reused. Each thread gets a fresh WASI connection
     // and WebAssembly instance, including its own stack and globals.
     const worker = idle.pop() ?? createWorker(surface ? 'Horizon' : `Horizon worker ${tid}`);
@@ -171,7 +169,7 @@ async function start() {
       WebAssembly.compileStreaming(asset('./horizon.wasm')), opening,
       request('./game-worker.js').then(r => r.blob()),
     ]);
-    if (stopped) return;
+    if (signal.aborted) return;
     module = compiled;
     fs = files;
     url = URL.createObjectURL(script);
@@ -183,7 +181,7 @@ async function start() {
     detach = attachWindow(canvas, root, renderScale);
     // Singleplayer still works without the host from the first visible frame.
     await fs.preload();
-    if (!stopped) root.postMessage({ prepared: true });
+    if (!signal.aborted) root.postMessage({ prepared: true });
   } catch (error) {
     await stop(error);
   }

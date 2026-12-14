@@ -187,6 +187,29 @@ try {
     await page.reload();
     await run('resume');
     assert.deepEqual(tracks, [`/media/${retry}.bin`]);
+
+    // Cancelling startup must release the profile for a retry. Closing that
+    // retry must settle its preload even if a media download never finishes.
+    await page.context().route(`**/media/${retry}.bin`, () => {});
+    await page.evaluate(async () => {
+      const { startFileSystem } = await import('/wasi/index.js');
+      const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+      const errors = [];
+      const options = { memory, database: 'wasi-fixture', onError: error => errors.push(error) };
+      const launch = new AbortController();
+      const cancelled = await startFileSystem({
+        ...options, signal: launch.signal, onProgress: () => launch.abort(),
+      }).catch(error => error);
+      if (cancelled.name !== 'AbortError') throw Error('Mount did not cancel');
+      const fs = await startFileSystem(options);
+      let interrupted = false;
+      fs.preload().catch(() => { interrupted = true; });
+      const closing = fs.close();
+      window.dispatchEvent(new Event('pagehide'));
+      await closing;
+      if (!interrupted) throw Error('Preload still pending after close');
+      if (errors.length) throw errors[0];
+    });
   });
   console.log('Browser WASI threads and save reload passed');
 } finally {
