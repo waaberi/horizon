@@ -63,9 +63,9 @@ pub fn edit_shortcut(
     })
 }
 
-/// Windows reports AltGr as Ctrl plus Alt: the system presses a left Control
-/// in front of the right Alt.
-pub const ALTGR_IS_CTRL_ALT: bool = cfg!(windows);
+/// Windows can report AltGr as Ctrl plus Alt, including in a browser. The
+/// browser only forwards that combination to a text field for AltGraph.
+pub const ALTGR_IS_CTRL_ALT: bool = cfg!(any(windows, target_os = "wasi"));
 
 /// Whether a key's text reaches the screen (`KeyboardHandler.textInput`, then
 /// `charTyped` per code point). The edit modifier's shortcuts type nothing,

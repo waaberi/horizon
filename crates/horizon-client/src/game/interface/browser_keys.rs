@@ -13,6 +13,7 @@ use winit::{browser::KeyboardShortcuts, keyboard::KeyCode};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {
     Title,
+    ServerList,
     Menu,
     Text,
     Rebind,
@@ -32,12 +33,9 @@ impl Game<'_> {
         {
             Target::Menu
         } else if self.screen == Screen::Playing
-            && self
-                .title
-                .as_ref()
-                .is_some_and(|title| matches!(title.mode, Mode::Main))
+            && let Some(title) = &self.title
         {
-            Target::Title
+            Target::title(&title.mode)
         } else if gameplay_has_keyboard(
             self.screen,
             self.title.is_some(),
@@ -57,6 +55,14 @@ impl Game<'_> {
 }
 
 impl Target {
+    pub(super) fn title(mode: &Mode) -> Self {
+        match mode {
+            Mode::Main => Self::Title,
+            Mode::Multiplayer(horizon_client::multiplayer::Screen::List { .. }) => Self::ServerList,
+            _ => Self::Menu,
+        }
+    }
+
     pub(super) fn publish(self, keys: &KeyBinds, debug: bool) {
         // There is one canvas per game worker. Keep the cache here so opening
         // a world, changing a binding and resetting all bindings use one path.
@@ -84,10 +90,12 @@ impl Target {
         if self != Self::Title {
             result.plain.push(KeyCode::Escape);
         }
+        if self == Self::ServerList {
+            // JoinMultiplayerScreen refreshes with F5 regardless of the
+            // gameplay binding for changing perspective.
+            result.plain.push(KeyCode::F5);
+        }
         for &(name, _, category) in keybinds::all_mappings() {
-            let Some(code) = keybinds::key_code(keys.get(name)) else {
-                continue; // Unbound or mapped to a mouse button.
-            };
             let slot = name.starts_with("key.hotbar.");
             let active = match name {
                 "key.fullscreen" | "key.screenshot" => true,
@@ -108,6 +116,9 @@ impl Target {
             if !active {
                 continue;
             }
+            let Some(code) = keybinds::key_code(keys.get(name)) else {
+                continue; // Unbound or mapped to a mouse button.
+            };
             result.plain.push(code);
             // A held movement or action key can combine with other play
             // controls. Opening chat (T) or advancements (L) is not such a

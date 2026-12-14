@@ -94,12 +94,9 @@ impl StartupMenu {
         } else if !self.options_open
             && self.win.is_none()
             && self.pending.is_none()
-            && self
-                .title
-                .as_ref()
-                .is_some_and(|t| matches!(t.mode, horizon_client::title::Mode::Main))
+            && let Some(title) = &self.title
         {
-            Target::Title
+            Target::title(&title.mode)
         } else {
             Target::Menu
         };
@@ -1174,6 +1171,7 @@ impl Loading {
         if let WindowEvent::KeyboardInput {
             event: key_event, ..
         } = &event
+            && !fullscreen
             && key_event.state == ElementState::Pressed
             && let PhysicalKey::Code(key) = key_event.physical_key
             && self.menu_key_focus(event_loop, key)
