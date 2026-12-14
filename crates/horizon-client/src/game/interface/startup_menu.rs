@@ -1157,12 +1157,27 @@ impl Loading {
         if !synthetic {
             self.menu_key_focus_mouse(&event);
         }
-        // Fullscreen (F11) is the window's: not the screen's input; the
-        // keyboard's own clicks aren't the mouse.
-        let fullscreen = matches!(&event, WindowEvent::KeyboardInput { event, .. }
-            if horizon_client::keybinds::key_code(self.settings.keys.get("key.fullscreen"))
-                .is_some_and(|key| event.physical_key == PhysicalKey::Code(key))
-                && !(self.menu.options_open && self.menu.options.selected_key.is_some()));
+        // Fullscreen takes a real press before screen dispatch, except
+        // while the controls screen is waiting for a new binding.
+        let fullscreen = !(synthetic
+            || self.menu.options_open && self.menu.options.selected_key.is_some())
+            && match &event {
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed =>
+                {
+                    horizon_client::keybinds::key_code(self.settings.keys.get("key.fullscreen"))
+                        .is_some_and(|key| event.physical_key == PhysicalKey::Code(key))
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button,
+                    ..
+                } => {
+                    horizon_client::keybinds::mouse_name(*button)
+                        == self.settings.keys.get("key.fullscreen")
+                }
+                _ => false,
+            };
         if !fullscreen && !synthetic {
             super::narrator::narrate_input(&mut self.menu.narration, &event, self.menu.cursor);
         }
@@ -1244,6 +1259,13 @@ impl Loading {
             }
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
                 if self.menu.win.is_some() => {}
+            _ if fullscreen => {
+                if !matches!(event, WindowEvent::KeyboardInput { event, .. } if event.repeat) {
+                    self.settings.fullscreen = !self.settings.fullscreen;
+                    self.apply_menu_settings();
+                    self.save_menu_settings();
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.menu.pointer = (position.x, position.y);
                 self.update_menu_cursor();
@@ -1357,13 +1379,7 @@ impl Loading {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if fullscreen {
-                    if !event.repeat {
-                        self.settings.fullscreen = !self.settings.fullscreen;
-                        self.apply_menu_settings();
-                        self.save_menu_settings();
-                    }
-                } else if self.menu.options_open {
+                if self.menu.options_open {
                     let shortcut = self.menu.shortcut(&event);
                     let atlas = &self.gui.as_ref().unwrap().atlas;
                     let handled = shortcut.is_some_and(|s| {
