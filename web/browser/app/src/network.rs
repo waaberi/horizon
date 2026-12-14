@@ -1,7 +1,7 @@
 //! The browser owns one WebSocket for all clones of a connection. Reads and
 //! writes may come from different WASI threads. The host waits only on the
 //! calling worker and never retains a slice after an import returns.
-use horizon_protocol::connection::browser::Socket;
+use horizon_protocol::connection::browser::{Pack, Socket};
 
 use std::{
     io::{self, ErrorKind},
@@ -57,7 +57,7 @@ pub fn open(host: &str, port: u16, timeout: Duration) -> io::Result<Arc<dyn Sock
 }
 
 /// A pack's body uses the same bounded reads and close as a socket.
-pub fn pack(url: &str, timeout: Duration) -> io::Result<(Option<u64>, Box<dyn io::Read>)> {
+pub fn pack(url: &str, timeout: Duration) -> io::Result<Pack> {
     let mut size = -1;
     let timeout = millis(timeout);
     // SAFETY: the URL and size slot remain live until the blocking call returns.

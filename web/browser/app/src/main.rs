@@ -28,8 +28,7 @@ fn install_assets() {
 
 fn main() {
     install_assets();
-    horizon_protocol::connection::browser::install(network::open);
-    horizon_client::server_packs::download::set_browser_fetch(network::pack);
+    horizon_protocol::connection::browser::install(network::open, network::pack);
     horizon_client_render::audio::set_browser_output(audio::sample_rate(), audio::write);
     horizon_client_render::gfx::set_browser_instance(
         horizon_webgpu::instance,

@@ -196,27 +196,12 @@ fn fetch(
 // The browser can't open TCP connections. Only the transport changes here:
 // cached files, progress, size limits and SHA-1 checks stay in this queue.
 #[cfg(target_os = "wasi")]
-type BrowserFetch = fn(&str, std::time::Duration) -> io::Result<Response>;
-#[cfg(target_os = "wasi")]
-static BROWSER_FETCH: std::sync::OnceLock<BrowserFetch> = std::sync::OnceLock::new();
-
-#[cfg(target_os = "wasi")]
-pub fn set_browser_fetch(fetch: BrowserFetch) {
-    BROWSER_FETCH
-        .set(fetch)
-        .expect("one browser pack transport");
-}
-
-#[cfg(target_os = "wasi")]
 fn fetch(
     url: &str,
     _headers: &[(&'static str, String)],
     timeout: std::time::Duration,
 ) -> Result<Response, String> {
-    let open = BROWSER_FETCH
-        .get()
-        .ok_or("Missing browser pack transport")?;
-    open(url, timeout).map_err(|e| e.to_string())
+    horizon_protocol::connection::browser::fetch_pack(url, timeout).map_err(|e| e.to_string())
 }
 
 /// `HttpUtil.downloadFile`: into `<dir>/<SHA-1>`. With a hash the cached file

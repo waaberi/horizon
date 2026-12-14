@@ -1,5 +1,6 @@
-//! The WASI host supplies a blocking byte stream shared by the connection's
-//! reader, writer, and shutdown handle. Native builds use TcpStream directly.
+//! The WASI host supplies both kinds of streams used by a server connection.
+//! Its socket is shared by the reader, writer and shutdown handle. A server
+//! pack has one reader and an optional content length.
 use std::{
     io,
     sync::{Arc, OnceLock},
@@ -14,13 +15,22 @@ pub trait Socket: Send + Sync {
 }
 
 type Connect = fn(&str, u16, Duration) -> io::Result<Arc<dyn Socket>>;
-static CONNECT: OnceLock<Connect> = OnceLock::new();
+pub type Pack = (Option<u64>, Box<dyn io::Read>);
+type FetchPack = fn(&str, Duration) -> io::Result<Pack>;
+static NETWORK: OnceLock<(Connect, FetchPack)> = OnceLock::new();
 
-pub fn install(connect: Connect) {
-    CONNECT.set(connect).expect("one socket host");
+pub fn install(connect: Connect, fetch_pack: FetchPack) {
+    NETWORK
+        .set((connect, fetch_pack))
+        .expect("one network host");
 }
 
 pub(super) fn open(host: &str, port: u16, timeout: Duration) -> io::Result<Arc<dyn Socket>> {
-    let connect = CONNECT.get().ok_or(io::ErrorKind::Unsupported)?;
+    let (connect, _) = NETWORK.get().ok_or(io::ErrorKind::Unsupported)?;
     connect(host, port, timeout)
+}
+
+pub fn fetch_pack(url: &str, timeout: Duration) -> io::Result<Pack> {
+    let (_, fetch) = NETWORK.get().ok_or(io::ErrorKind::Unsupported)?;
+    fetch(url, timeout)
 }
