@@ -33,6 +33,8 @@ pub mod system_menu;
 #[cfg(feature = "test-game-dir")]
 pub mod test_game_dir;
 pub mod unwind;
+#[cfg(target_os = "wasi")]
+pub mod wasi_files;
 pub mod work;
 
 use std::sync::{

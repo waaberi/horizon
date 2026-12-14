@@ -3,7 +3,6 @@
 use crate::keyboard::KeyCode;
 use serde::Deserialize;
 use std::cell::{Cell, RefCell};
-use std::os::fd::{AsRawFd, RawFd};
 
 #[derive(Clone, Deserialize)]
 pub struct Gamepad {
@@ -98,20 +97,4 @@ pub fn copy_text(text: &str) {
 
 pub fn rumble(millis: u32, strong: f32, weak: f32) {
     unsafe { window_rumble(millis, strong, weak) }
-}
-
-/// Offer a finished screenshot or world backup to the browser. The filesystem
-/// worker already owns the bytes, so only pass it the open descriptor.
-pub fn download(path: &std::path::Path) -> std::io::Result<()> {
-    #[link(wasm_import_module = "horizon_files")]
-    unsafe extern "C" {
-        #[link_name = "download"]
-        fn offer(fd: RawFd) -> u32;
-    }
-    let file = std::fs::File::open(path)?;
-    // SAFETY: The descriptor stays open until the host snapshots the file.
-    match unsafe { offer(file.as_raw_fd()) } {
-        0 => Ok(()),
-        code => Err(std::io::Error::from_raw_os_error(code as i32)),
-    }
 }

@@ -231,6 +231,7 @@ pub fn dimension_dir(world: &Path, dimension: &str) -> PathBuf {
 /// `DirectoryLock`: `session.lock` holds "\u{2603}" (UTF-16BE) under an exclusive
 /// file lock for as long as the world is open, so two instances cannot share it.
 pub struct SessionLock(fs::File);
+#[cfg(not(target_os = "wasi"))]
 impl Drop for SessionLock {
     /// `DirectoryLock.close`: release the lock, then close the file. Closing
     /// alone keeps the lock while any copy of the descriptor lives on, such as
@@ -288,28 +289,9 @@ fn unlock(file: &fs::File) -> std::io::Result<()> {
     file.unlock()
 }
 
-// The browser holds one Web Lock for the save database across tabs. WASI
-// doesn't have flock, so keep distinct opens within this game exclusive too.
 #[cfg(target_os = "wasi")]
-static SESSION_LOCKS: Mutex<Vec<crate::file_id::FileIdentity>> = Mutex::new(Vec::new());
+use horizon_threads::wasi_files::try_lock_session as try_lock;
 
-#[cfg(target_os = "wasi")]
-fn try_lock(file: &fs::File) -> std::result::Result<(), fs::TryLockError> {
-    let id = crate::file_id::FileIdentity::of(file).map_err(fs::TryLockError::Error)?;
-    let mut locks = SESSION_LOCKS.lock().unwrap();
-    if locks.contains(&id) {
-        return Err(fs::TryLockError::WouldBlock);
-    }
-    locks.push(id);
-    Ok(())
-}
-
-#[cfg(target_os = "wasi")]
-fn unlock(file: &fs::File) -> std::io::Result<()> {
-    let id = crate::file_id::FileIdentity::of(file)?;
-    SESSION_LOCKS.lock().unwrap().retain(|other| *other != id);
-    Ok(())
-}
 impl SessionLock {
     pub fn acquire(world: &Path) -> Result<Self> {
         use std::io::Write;
@@ -339,6 +321,11 @@ impl SessionLock {
             // `world_management::symlinks`, not misclassified as another running instance.
             Err(e) => return e.kind() == std::io::ErrorKind::PermissionDenied,
         };
+        #[cfg(target_os = "wasi")]
+        {
+            horizon_threads::wasi_files::session_locked(&file)
+        }
+        #[cfg(not(target_os = "wasi"))]
         match try_lock(&file) {
             Err(fs::TryLockError::WouldBlock) => true,
             Err(_) => false,

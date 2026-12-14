@@ -213,6 +213,7 @@ export function createWasi({
     },
     horizon_files: {
       download: fd => call('download', fd),
+      session_lock: (fd, probe) => call('session_lock', fd, probe),
       index_size: () => index.length,
       read_index(dest, len) {
         new Uint8Array(memory.buffer, dest >>> 0, len >>> 0).set(index);

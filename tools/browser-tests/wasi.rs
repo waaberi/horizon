@@ -2,6 +2,8 @@
 //! library across dedicated workers, including a second mount of the save.
 #[path = "../../crates/horizon-threads/src/wasi_allocator.rs"]
 mod wasi_allocator;
+#[path = "../../crates/horizon-threads/src/wasi_files.rs"]
+mod wasi_files;
 
 #[global_allocator]
 static ALLOCATOR: wasi_allocator::WasiAllocator = wasi_allocator::WasiAllocator;
@@ -9,7 +11,6 @@ static ALLOCATOR: wasi_allocator::WasiAllocator = wasi_allocator::WasiAllocator;
 use std::{
     env, fs,
     io::{Read, Seek, SeekFrom, Write},
-    os::fd::{AsRawFd, RawFd},
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -17,7 +18,6 @@ use std::{
 
 #[link(wasm_import_module = "horizon_files")]
 unsafe extern "C" {
-    fn download(fd: RawFd) -> u32;
     fn read_asset(offset: usize, dest: *mut u8, len: usize);
 }
 
@@ -103,12 +103,10 @@ fn main() {
         worker_allocations();
         assert!(fs::read("/resources/retry.ogg").is_err());
         assert_eq!(fs::read("/resources/retry.ogg").unwrap(), b"full");
-        let asset = fs::File::open("/resources/test").unwrap();
-        assert_ne!(unsafe { download(asset.as_raw_fd()) }, 0);
+        assert!(wasi_files::download(Path::new("/resources/test")).is_err());
         fs::create_dir("screenshots").unwrap();
         fs::write("screenshots/test.png", vec![17; 100_001]).unwrap();
-        let file = fs::File::open("screenshots/test.png").unwrap();
-        assert_eq!(unsafe { download(file.as_raw_fd()) }, 0);
+        wasi_files::download(Path::new("screenshots/test.png")).unwrap();
         // The offered image owns the bytes as they were at capture time.
         fs::write("screenshots/test.png", b"next image").unwrap();
     }
@@ -121,10 +119,21 @@ fn main() {
         // explicit sync, and closing the session must persist the retry.
         let lock = original.join("session.lock");
         let mut session = fs::File::create(&lock).unwrap();
+        wasi_files::try_lock_session(&session).unwrap();
+        let probe = fs::OpenOptions::new().write(true).open(&lock).unwrap();
+        assert!(wasi_files::session_locked(&probe));
+        assert_eq!(
+            wasi_files::try_lock_session(&probe).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        drop(probe);
         session.write_all(b"locked").unwrap();
         fs::write("options.txt", "music:0.5").unwrap();
         assert_eq!(session.sync_all().unwrap_err().raw_os_error(), Some(29));
         drop(session);
+        let probe = fs::OpenOptions::new().write(true).open(&lock).unwrap();
+        assert!(!wasi_files::session_locked(&probe));
+        drop(probe);
         fs::remove_file(lock).unwrap();
         // Move a closed world without first reading any of its regions.
         assert_eq!(

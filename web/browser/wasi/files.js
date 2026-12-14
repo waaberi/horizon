@@ -2,7 +2,7 @@
 // in Rust; cursors, renames and descriptors must refer to the same objects.
 import { recentFiles } from './cache.js';
 
-const BADF = 8, EXIST = 20, FBIG = 22, INVAL = 28, IO = 29, ISDIR = 31, NOENT = 44,
+const AGAIN = 6, BADF = 8, EXIST = 20, FBIG = 22, INVAL = 28, IO = 29, ISDIR = 31, NOENT = 44,
   NOTDIR = 54, NOTEMPTY = 55, ROFS = 69, NOTCAPABLE = 76;
 const CHARACTER = 2, DIRECTORY = 3, FILE = 4;
 const CREATE = 1, OPEN_DIR = 2, EXCLUSIVE = 4, TRUNCATE = 8;
@@ -12,8 +12,9 @@ const decoder = new TextDecoder('utf-8', { fatal: true });
 export const PAGE = 65536;
 
 export function mount({ memory, assets, stored, readFile, changed, flush, download, worldOpen }) {
-  let inode = 0n, nextFd = 4, worldLocks = 0;
+  let inode = 0n, nextFd = 4;
   const fds = new Map();
+  const sessions = new Map();
   const now = () => BigInt(Date.now()) * 1000000n;
   function create(parent, name, type, bytes, mtime = now()) {
     const file = {
@@ -215,14 +216,6 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     u32(result, cursor - start);
     if (write && cursor !== start) {
       touch(file, now(), [Math.min(start, oldSize), cursor]);
-      // SessionLock writes the marker after acquiring it and holds that
-      // descriptor through the final save. Merely listing worlds opens the
-      // same file to test the lock, without writing it.
-      if (file.name === 'session.lock' && !desc.worldLock && file.parent &&
-          file.parent.parent === game.children.get('saves')) {
-        desc.worldLock = true;
-        if (++worldLocks === 1) worldOpen(true);
-      }
       if (flags & (2 | 16)) return flush();
     }
   }
@@ -245,6 +238,17 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     return flush();
   }
   const ops = {
+    // All workers share this descriptor table. Lock the file itself so a
+    // rename or the close of a different descriptor can't release the lock.
+    session_lock(fd, probe) {
+      const { file, rights } = handle(fd);
+      if (!(rights & WRITE) || file.children) throw BADF;
+      if (sessions.has(file)) throw AGAIN;
+      if (!probe) {
+        sessions.set(file, fd);
+        if (sessions.size === 1) worldOpen(true);
+      }
+    },
     // Only offer completed player exports. Keep large archives out of the
     // WASM heap and never expose the game's resource directory as a download.
     download(fd) {
@@ -292,18 +296,21 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
     fd_sync: sync,
     fd_datasync: sync,
     fd_close(fd) {
-      const { file, rights, worldLock } = handle(fd);
+      const { file, rights } = handle(fd);
       fds.delete(fd);
       if (file.opens && --file.opens === 0) park(file);
-      if (worldLock) return flush().then(() => {
-        if (--worldLocks === 0) worldOpen(false);
-        return 0;
-      });
+      if (sessions.get(file) === fd) {
+        sessions.delete(file);
+        return flush().then(() => {
+          if (!sessions.size) worldOpen(false);
+          return 0;
+        });
+      }
       // While playing, the tutorial writes settings on the render thread.
       // Let the normal checkpoint save them with the world. Closing its lock
       // above still waits for the final save. Outside a world, fs::write is
       // the last barrier before a reload can discard settings or the profile.
-      if (!worldLocks && file.parent === game && (rights & WRITE)) return flush();
+      if (!sessions.size && file.parent === game && (rights & WRITE)) return flush();
     },
     fd_read: (fd, p, n, result) => io(fd, p, n, result, false),
     fd_write: (fd, p, n, result) => io(fd, p, n, result, true),

@@ -2501,7 +2501,7 @@ impl Game<'_> {
             Ok(_) => {
                 log::info!("Saved screenshot to {}", path.display());
                 #[cfg(target_os = "wasi")]
-                if let Err(error) = winit::platform::browser::download(&path) {
+                if let Err(error) = horizon_threads::wasi_files::download(&path) {
                     log::warn!("Couldn't download screenshot: {error}");
                 }
                 message.unwrap_or_else(|| screenshot_saved_line(&path, None))

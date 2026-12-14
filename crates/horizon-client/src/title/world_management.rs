@@ -212,7 +212,7 @@ pub fn backup(saves: &Path, folder: &str) -> crate::Result<(PathBuf, u64)> {
     match result {
         Ok(bytes) => {
             #[cfg(target_os = "wasi")]
-            if let Err(error) = winit::platform::browser::download(&path) {
+            if let Err(error) = horizon_threads::wasi_files::download(&path) {
                 log::warn!("Couldn't download world backup: {error}");
             }
             Ok((path, bytes))
