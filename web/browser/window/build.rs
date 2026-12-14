@@ -21,6 +21,7 @@ fn main() {
                 .expect("fetch winit for the desktop build first, or set WINIT_SOURCE")
         });
     let src = root.join("src");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut modules = String::new();
     for name in [
         "application",
@@ -43,16 +44,19 @@ fn main() {
         let module = name
             .replace("platform_impl/web/", "web_")
             .replace("platform/", "");
+        // Keep relative and non-UTF-8 paths out of Rust source. Copy only
+        // the bytes so even a read-only upstream file can be regenerated.
+        let source = fs::read(path).unwrap();
+        fs::write(out.join(format!("{module}.rs")), source).unwrap();
         let public = !matches!(name, "cursor" | "icon") && !module.starts_with("web_");
         let scope = if public { "pub" } else { "" };
         // These files are unmodified upstream code compiled as local modules.
         // Keep exceptions scoped to them, not the browser implementation.
         modules.push_str(&format!(
             "#[allow(unexpected_cfgs, dead_code, clippy::manual_is_multiple_of, clippy::useless_conversion)]\n\
-             #[path = {path:?}] {scope} mod {module};\n"
+             {scope} mod {module};\n"
         ));
     }
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("modules.rs"), modules).unwrap();
 
     // Reuse just the two pure conversion functions. The remainder of this

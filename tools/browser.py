@@ -118,6 +118,13 @@ def media_pack(group):
     return name, len(data), [(name, size) for _, name, size in group]
 
 
+def pack_chunks(paths):
+    for path in paths:
+        with path.open("rb") as source:
+            while chunk := source.read(256 * 1024):
+                yield chunk
+
+
 def pack(root):
     paths, index = [], []
     binary = SITE / "resources.bin"
@@ -142,25 +149,26 @@ def pack(root):
         grouped += size
     if group:
         index.append(media_pack(group))
-    # The manifest is the completion marker. Don't expose a partial pack.
-    encoded = json.dumps(index, separators=(",", ":"))
-    if (
-        manifest.exists()
-        and binary.exists()
-        and binary.stat().st_size == sum(row[1] for row in index if len(row) == 2)
-        and binary.stat().st_mtime_ns >= max(p.stat().st_mtime_ns for p in paths)
-        and manifest.read_text() == encoded
-    ):
+    # --resources may select an older tree with identical file names and
+    # sizes. Compare the bytes before deciding to reuse a compressed pack.
+    unchanged = False
+    if binary.is_file():
+        with binary.open("rb") as current:
+            unchanged = all(
+                current.read(len(chunk)) == chunk for chunk in pack_chunks(paths)
+            ) and not current.read(1)
+    encoded = json.dumps(index, separators=(",", ":")).encode()
+    if unchanged and manifest.is_file() and manifest.read_bytes() == encoded:
         return
+    # The manifest is the completion marker. Don't expose a partial pack.
     with tempfile.TemporaryDirectory(dir=SITE.parent) as temp:
-        staged = Path(temp) / binary.name
-        with staged.open("wb") as out:
-            for path in paths:
-                with path.open("rb") as src:
-                    shutil.copyfileobj(src, out)
-        replace_asset(staged, binary)
+        if not unchanged:
+            staged = Path(temp) / binary.name
+            with staged.open("wb") as out:
+                out.writelines(pack_chunks(paths))
+            replace_asset(staged, binary)
         staged = Path(temp) / manifest.name
-        staged.write_text(encoded)
+        staged.write_bytes(encoded)
         replace_asset(staged, manifest)
     print(
         f"Packed {len(paths):,} resources ({binary.stat().st_size / 2**20:.1f} MiB), {len(index) - len(paths)} optional downloads"
@@ -170,10 +178,10 @@ def pack(root):
 def cargo(release):
     browser_deps.prepare()
     env = os.environ.copy()
-    sdk = ROOT / ".local/web-sdk/bin"
-    if (sdk / "rustc").is_file() and not env.get("RUSTC"):
-        env["RUSTC"] = str(sdk / "rustc")
-        env["PATH"] = str(sdk) + os.pathsep + env["PATH"]
+    rustc = lab.binary(ROOT / ".local/web-sdk/bin", "rustc")
+    if rustc.is_file() and not env.get("RUSTC"):
+        env["RUSTC"] = str(rustc)
+        env["PATH"] = str(rustc.parent) + os.pathsep + env["PATH"]
     env.setdefault("CARGO_TARGET_DIR", str(ROOT / ".local/browser-target"))
     env["WINIT_SOURCE"] = str(ROOT / ".local/browser-deps/winit")
     env["RUSTFLAGS"] = (
@@ -198,7 +206,8 @@ def cargo(release):
         check=True,
     )
     return (
-        Path(env["CARGO_TARGET_DIR"])
+        ROOT
+        / env["CARGO_TARGET_DIR"]
         / TARGET
         / ("release" if release else "debug")
         / "horizon-browser.wasm"
@@ -223,11 +232,11 @@ def bundle(staging, wasm):
     # project's mark inline so that even that request stays offline.
     icon = (ROOT / "docs/media/brand/web/favicon.svg").read_bytes()
     (staging / "mark.svg").write_bytes(icon)
-    template = (SOURCE / "index.html").read_text()
-    (staging / "index.html").write_text(
+    template = (SOURCE / "index.html").read_bytes()
+    (staging / "index.html").write_bytes(
         template.replace(
-            "./favicon.svg",
-            "data:image/svg+xml;base64," + base64.b64encode(icon).decode(),
+            b"./favicon.svg",
+            b"data:image/svg+xml;base64," + base64.b64encode(icon),
         )
     )
     for name in [
