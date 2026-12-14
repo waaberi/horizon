@@ -452,8 +452,10 @@ impl KeyBinds {
         self.keys.keys().any(|name| !self.is_default(name))
     }
     pub fn set(&mut self, name: &str, key: &str) {
-        if let Some((n, _, _)) = all_mappings().find(|m| m.0 == name) {
-            Arc::make_mut(&mut self.keys).insert(n, key.to_owned());
+        if let Some((&name, current)) = self.keys.get_key_value(name)
+            && current != key
+        {
+            Arc::make_mut(&mut self.keys).insert(name, key.to_owned());
         }
     }
     /// Publish these bindings as the ones `keybind` text components show
