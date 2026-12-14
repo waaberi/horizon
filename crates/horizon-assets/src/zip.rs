@@ -86,12 +86,13 @@ struct Reader {
 impl Read for Reader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let read = match self.position.checked_sub(self.tail_at) {
-            Some(into) => {
-                let rest = self.tail.get(into as usize..).unwrap_or_default();
+            Some(into) if into < self.tail.len() as u64 => {
+                let rest = &self.tail[into as usize..];
                 let read = rest.len().min(out.len());
                 out[..read].copy_from_slice(&rest[..read]);
                 read
             }
+            Some(_) => return Ok(0),
             None => {
                 let before = (self.tail_at - self.position).min(out.len() as u64) as usize;
                 match &self.file {
@@ -403,13 +404,12 @@ fn find_end(data: &[u8]) -> Option<usize> {
 
 /// The total entry count of the Zip64 end record that `end`'s locator points at, if that record is there.
 fn zip64_total_entries(data: &[u8], end: usize) -> Option<u64> {
-    let at = u64::from_le_bytes(data.get(end - 12..end - 4)?.try_into().ok()?) as usize;
-    if data.get(at..at + 4)? != [0x50, 0x4b, 0x06, 0x06] {
+    let at = u64::from_le_bytes(data.get(end - 12..end - 4)?.try_into().ok()?);
+    let record = data.get(usize::try_from(at).ok()?..)?;
+    if record.get(..4)? != [0x50, 0x4b, 0x06, 0x06] {
         return None;
     }
-    Some(u64::from_le_bytes(
-        data.get(at + 32..at + 40)?.try_into().ok()?,
-    ))
+    Some(u64::from_le_bytes(record.get(32..40)?.try_into().ok()?))
 }
 
 /// Java's `ZipFile` ignores the END record's disk numbers and file counts,
@@ -496,6 +496,16 @@ mod tests {
         assert_eq!(zip.read("pack.mcmeta").unwrap(), b"{\"pack\":{}}");
         assert_eq!(zip.read("a/b.txt").unwrap(), b"hello hello hello hello");
         assert!(zip.read("missing").is_err());
+    }
+    #[test]
+    fn an_archive_seek_past_four_gib_does_not_wrap_on_32_bit_targets() {
+        let mut reader = Zip::from_bytes(archive()).unwrap().reader();
+        let mut header = [0; 4];
+        reader.seek(SeekFrom::Start(1 << 32)).unwrap();
+        assert_eq!(reader.read(&mut header).unwrap(), 0);
+        reader.rewind().unwrap();
+        reader.read_exact(&mut header).unwrap();
+        assert_eq!(&header, b"PK\x03\x04");
     }
     #[test]
     fn a_directory_longer_than_the_end_scan_is_read_whole() {
