@@ -5324,7 +5324,12 @@ impl Renderer {
             (&entity_shader, &entity_layout, &entity_vertex),
             overlay_format,
         );
-        let panorama = panorama::Panorama::new(&device, frame_format, panorama_faces);
+        let panorama = panorama::Panorama::new(
+            &device,
+            frame_format,
+            panorama_faces,
+            previous.map(|renderer| &renderer.panorama),
+        );
         drop(pipelines_step);
         reuse.finish(generation);
         if previous.is_some() {
