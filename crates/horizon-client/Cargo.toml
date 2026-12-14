@@ -61,7 +61,7 @@ horizon-narrator = { path = "../horizon-narrator" }
 # Their runtime is the `mods` feature.
 # Keep `horizon-mod-package` features aligned with `horizon-client-lib` so alternating client and
 # client-lib builds/tests unify the same dependency set and reuse compiled artifacts.
-horizon-mod-package = { path = "../horizon-mod-package", default-features = false, features = ["index", "junction", "runtime-process"] }
+horizon-mod-package = { path = "../horizon-mod-package", default-features = false, features = ["index", "junction"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"] }
 winit = "0.30.13"
 pollster = "0.4"
@@ -102,6 +102,10 @@ fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
 # Mod file roots are descriptor-bound: no symlink race can leave a mod's area.
 cap-std = "3"
 cap-fs-ext = "3"
+
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+# Browser workers have no child processes to supervise.
+horizon-mod-package = { path = "../horizon-mod-package", default-features = false, features = ["runtime-process"] }
 
 [target.'cfg(unix)'.dependencies]
 # The server thread's CPU time per tick (`HORIZON_SPIKES`, spans.rs).

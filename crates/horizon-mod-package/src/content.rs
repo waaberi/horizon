@@ -1093,7 +1093,7 @@ impl Content {
             return Err("archive I/O is unavailable on wasm32".into());
             #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             {
-                let mut zip = open_zip(path)?;
+                let mut zip = crate::Package::open_zip(path)?;
                 let mut out = Vec::new();
                 for i in 0..zip.len() {
                     let entry = zip.by_index_raw(i).map_err(|e| e.to_string())?;
@@ -2120,15 +2120,9 @@ fn reader_of(source: &Source) -> Result<FileReader<'_>, String> {
     Ok(match source {
         Source::Dir(root) => FileReader::Dir(root),
         #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
-        Source::Zip(path) => FileReader::Zip(Box::new(open_zip(path)?)),
+        Source::Zip(path) => FileReader::Zip(Box::new(crate::Package::open_zip(path)?)),
         Source::Code => FileReader::Dir(Path::new("")),
     })
-}
-
-#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
-fn open_zip(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    zip::ZipArchive::new(file).map_err(|e| e.to_string())
 }
 
 /// Files under `dir`, relative to `root` with `/` separators. Symbolic links

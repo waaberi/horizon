@@ -31,15 +31,13 @@ horizon-shader-api = { path = "../horizon-shader-api", optional = true }
 # Bounded, checksummed prebuilt metadata; used only by the launcher and mod tools.
 cap-std = { version = "3.4.6", optional = true }
 cap-fs-ext = { version = "3.4.6", optional = true }
+os_pipe = { version = "1.2.3", optional = true }
 getrandom = { version = "0.4", optional = true }
 subtle = { version = "2.6", optional = true }
 libc = { version = "0.2", optional = true }
 tar = { version = "0.4", default-features = false, optional = true }
 # The SDK's `.tar.xz` assets (`sdk::unpack`): pure Rust, streaming through a bounded dictionary.
 xz4rust = { version = "0.2.3", default-features = false, features = ["std", "crc64"], optional = true }
-
-[target.'cfg(not(target_os = "wasi"))'.dependencies]
-os_pipe = { version = "1.2.3", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 socket2 = { version = "0.6", optional = true }

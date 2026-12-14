@@ -30,7 +30,7 @@ pub mod mixins_tool;
 pub mod mod_list;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod modpack;
-#[cfg(all(feature = "runtime-process", not(target_os = "wasi")))]
+#[cfg(feature = "runtime-process")]
 pub mod output;
 pub mod packages;
 pub mod runtime;
