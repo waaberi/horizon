@@ -75,6 +75,22 @@ try {
       if (url !== 'https://packs.test/game.zip') return route.abort();
       return route.fulfill({ contentType: 'application/zip', body: 'PK\x03\x04test' });
     });
+    // An empty stream chunk must not end the Rust guest's pack download.
+    const worker = files.get('/wasi/worker.js');
+    files.set('/wasi/worker.js', [worker[0], `
+      const request = self.fetch.bind(self);
+      self.fetch = async (...args) => {
+        const reply = await request(...args);
+        if (args[0] !== '/pack' || !reply.ok) return reply;
+        const body = reply.body.pipeThrough(new TransformStream({
+          transform(chunk, controller) {
+            controller.enqueue(new Uint8Array());
+            controller.enqueue(chunk);
+          }
+        }));
+        return new Response(body, reply);
+      };
+    ` + worker[1]]);
     const tracks = [];
     page.on('request', request => {
       if (request.url().includes('/media/')) tracks.push(new URL(request.url()).pathname);
@@ -150,7 +166,6 @@ try {
     ]);
     await page.reload();
     // Abort one real IndexedDB transaction after its writes have been queued.
-    const worker = files.get('/wasi/worker.js');
     files.set('/wasi/worker.js', [worker[0], `
       const transaction = IDBDatabase.prototype.transaction;
       IDBDatabase.prototype.transaction = function (...args) {

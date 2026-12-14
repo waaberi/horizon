@@ -36,12 +36,20 @@ export function network(memory) {
     const size = reply.headers.get('content-length');
     new DataView(memory.buffer).setInt32(sizePtr >>> 0, size === null ? -1 : Number(size), true);
     const id = ++next, reader = reply.body.getReader();
+    // A zero-byte read means EOF to Rust. Ignore empty chunks under the
+    // same timeout until the stream supplies bytes or actually ends.
+    async function readChunk() {
+      for (;;) {
+        const part = await reader.read();
+        if (part.done || part.value.length) return part;
+      }
+    }
     let chunk;
     sockets.set(id, {
       async receive(dest, len) {
         if (!len) return 0;
         if (!chunk?.length) {
-          const part = await timed(() => reader.read());
+          const part = await timed(readChunk);
           if (!part) return TIMED_OUT;
           if (part.done) return 0;
           chunk = part.value;
@@ -71,16 +79,23 @@ export function network(memory) {
     const chunks = [];
     let pending, size = 0, ended = false;
     function consume(dest, len) {
-      let n = 0;
+      let n = 0, consumed = 0;
       const out = new Uint8Array(memory.buffer, dest >>> 0, len);
-      while (chunks.length && n < len) {
-        const part = chunks[0];
-        const count = Math.min(part.length, len - n);
-        out.set(part.subarray(0, count), n);
-        if (count === part.length) chunks.shift();
-        else chunks[0] = part.subarray(count);
-        n += count;
+      while (consumed < chunks.length && n < len) {
+        const part = chunks[consumed], room = len - n;
+        if (part.length > room) {
+          out.set(part.subarray(0, room), n);
+          chunks[consumed] = part.subarray(room);
+          n = len;
+          break;
+        }
+        out.set(part, n);
+        n += part.length;
+        consumed++;
       }
+      // A single read can drain many messages after the game falls behind.
+      if (consumed === 1) chunks.shift();
+      else if (consumed) chunks.splice(0, consumed);
       size -= n;
       return n;
     }
