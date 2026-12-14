@@ -1,12 +1,13 @@
 //! The launch paths shared by the game and the launcher's mod preparation.
 use std::{
-    ffi::OsStr,
-    fmt,
+    env,
+    ffi::{OsStr, OsString},
+    fmt, io,
     path::{Path, PathBuf},
 };
 
 /// The game's platform data policy, evaluated against the final process environment.
-pub fn data_dir_with(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+pub fn data_dir_with(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
     let path = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = path("HOME").or_else(|| path("USERPROFILE"));
     if cfg!(windows) {
@@ -22,7 +23,7 @@ pub fn data_dir_with(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBu
     } else if let Some(h) = &home {
         return h.join(".local/share");
     }
-    std::env::temp_dir()
+    env::temp_dir()
 }
 
 #[derive(Clone, Debug)]
@@ -87,26 +88,38 @@ impl LaunchArguments {
         }
     }
 
+    /// Read the running game's launch context before it changes directory.
+    pub fn current() -> io::Result<Self> {
+        let args = env::args_os().skip(1);
+        Self::from_os(args, env::current_dir()?, |key| env::var_os(key))
+    }
+
     /// Snapshot a managed game command before shell/overlay wrappers are applied.
     /// These commands inherit the parent environment, with explicit overrides and removals.
-    pub fn for_command(command: &std::process::Command) -> std::io::Result<Self> {
+    pub fn for_command(command: &std::process::Command) -> io::Result<Self> {
         let cwd = std::path::absolute(command.get_current_dir().unwrap_or(Path::new(".")))?;
-        let env = |key: &str| {
+        let lookup = |key: &str| {
             command
                 .get_envs()
                 .find(|(name, _)| *name == key)
                 .map_or_else(
-                    || std::env::var_os(key),
+                    || env::var_os(key),
                     |(_, value)| value.map(OsStr::to_owned),
                 )
         };
-        let default_home = data_dir_with(env).join("horizon");
-        let args: Result<Vec<_>, _> = command
-            .get_args()
+        Self::from_os(command.get_args().map(OsStr::to_owned), cwd, lookup)
+    }
+
+    fn from_os(
+        args: impl Iterator<Item = OsString>,
+        cwd: PathBuf,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> io::Result<Self> {
+        let args: Result<Vec<_>, _> = args
             .map(|arg| {
-                arg.to_str().map(str::to_owned).ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
+                arg.into_string().map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
                         "game arguments must be valid UTF-8",
                     )
                 })
@@ -115,10 +128,10 @@ impl LaunchArguments {
         Self::parse(
             args?.into_iter(),
             &cwd,
-            &default_home,
+            &data_dir_with(&env).join("horizon"),
             env("HORIZON_HOME").as_deref(),
         )
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
 
     /// Help and capability replies do not read mod packages or prepare jar data.

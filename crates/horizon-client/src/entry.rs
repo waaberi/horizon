@@ -27,19 +27,7 @@ pub fn prepare() -> Startup {
     horizon_mod_package::holder::enter();
     game::exit_if_supervisor_is_gone();
     let result: crate::Result<_> = (|| {
-        #[cfg(target_os = "wasi")]
-        let launch = LaunchArguments::parse(
-            std::env::args().skip(1),
-            std::path::Path::new("/"),
-            std::path::Path::new("/game"),
-            None,
-        )?;
-        #[cfg(not(target_os = "wasi"))]
-        let launch = {
-            let mut command = std::process::Command::new(std::env::current_exe()?);
-            command.args(std::env::args_os().skip(1));
-            LaunchArguments::for_command(&command)?
-        };
+        let launch = LaunchArguments::current()?;
         let options = game::Options::validate(launch.clone())?;
         Ok((launch, options))
     })();
