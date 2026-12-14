@@ -116,6 +116,10 @@ fn component_defaults(
 
 /// Catalogs also need Block.getItem for block-tag ingredients, without full block facts.
 pub(super) fn block_items(root: &Path) -> Result<HashMap<String, String>> {
+    use horizon_core::prepared_files;
+    use horizon_world::json_file;
+    use std::io::{BufReader, ErrorKind};
+
     #[derive(serde::Deserialize)]
     struct Registry {
         defaults: HashMap<String, usize>,
@@ -128,26 +132,29 @@ pub(super) fn block_items(root: &Path) -> Result<HashMap<String, String>> {
     struct State {
         item: Option<String>,
     }
-    let open = |name: &str| match fs::File::open(root.join(name)) {
-        Ok(file) => Ok(Some(file)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+    let facts = root.join("facts.json");
+    let states = root.join("gameplay-facts.json");
+    let (registry, gameplay): (Registry, Gameplay) = if prepared_files::mounted(root).is_some() {
+        // Parse one packed slice at a time without filesystem worker calls.
+        if !prepared_files::is_file(&facts) || !prepared_files::is_file(&states) {
+            return Ok(HashMap::new());
+        }
+        (json_file::read(&facts)?, json_file::read(&states)?)
+    } else {
+        // Keep a loose gameplay export off the heap while decoding its states.
+        let open = |path| match fs::File::open(path) {
+            Ok(file) => Ok(Some(BufReader::new(file))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
+        let (Some(facts), Some(states)) = (open(facts)?, open(states)?) else {
+            return Ok(HashMap::new());
+        };
+        (
+            serde_json::from_reader(facts)?,
+            serde_json::from_reader(states)?,
+        )
     };
-    let (Some(registry), Some(gameplay)) = (open("facts.json")?, open("gameplay-facts.json")?)
-    else {
-        return Ok(HashMap::new());
-    };
-    // A slice lets serde skip fields in place. Reading these tables through
-    // an 8 KiB buffer also costs thousands of round trips to a WASI file worker.
-    // Release the registry's bytes before reading the larger gameplay table.
-    fn decode<T: serde::de::DeserializeOwned>(mut file: fs::File) -> Result<T> {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(serde_json::from_slice(&bytes)?)
-    }
-    let registry: Registry = decode(registry)?;
-    let gameplay: Gameplay = decode(gameplay)?;
     registry
         .defaults
         .into_iter()
