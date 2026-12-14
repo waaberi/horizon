@@ -72,7 +72,7 @@ fn main() {
     });
     queue.write_texture(
         tex.as_image_copy(),
-        &[0, 0, 0, 0, 16, 64, 240, 255],
+        &[0; 8],
         g::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(4),
@@ -190,10 +190,28 @@ fn main() {
     // WebGPU has finished consuming that submission and the remap succeeded.
     let staging = device.create_buffer_init(&g::util::BufferInitDescriptor {
         label: Some("staging"),
-        contents: bytemuck::cast_slice(&[1f32, 1.]),
+        contents: bytemuck::cast_slice(&[
+            1f32.to_bits(),
+            1f32.to_bits(),
+            u32::from_le_bytes([16, 64, 240, 255]),
+        ]),
         usage: g::BufferUsages::MAP_WRITE | g::BufferUsages::COPY_SRC,
     });
     encoder.copy_buffer_to_buffer(&staging, 0, &uniform, 264, 8);
+    // The HUD samples layer one. Its pixel follows the uniforms in staging.
+    let mut target = tex.as_image_copy();
+    target.origin.z = 1;
+    encoder.copy_buffer_to_texture(
+        g::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: g::TexelCopyBufferLayout {
+                offset: 8,
+                ..Default::default()
+            },
+        },
+        target,
+        g::Extent3d::default(),
+    );
     let (tx, rx) = std::sync::mpsc::channel();
     encoder.map_buffer_on_submit(&staging, g::MapMode::Write, .., move |r| {
         tx.send(r).unwrap()
@@ -269,7 +287,7 @@ fn main() {
         .get_mapped_range_mut()
         .unwrap()
         .slice(..)
-        .copy_from_slice(&[0; 8]);
+        .copy_from_slice(&[0; 12]);
     staging.unmap();
     let data = read.slice(..).get_mapped_range().unwrap();
     let pixel = if config.format == g::TextureFormat::Bgra8Unorm {

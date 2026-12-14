@@ -43,6 +43,21 @@ unsafe extern "C" {
     fn scissor(pass: u32, x: u32, y: u32, width: u32, height: u32);
     fn viewport(pass: u32, x: f32, y: f32, width: f32, height: f32, near: f32, far: f32);
     fn end(pass: u32);
+    fn copy_pixels(
+        encoder: u32,
+        src: u32,
+        offset: f64,
+        stride: f64,
+        rows: f64,
+        dst: u32,
+        mip: u32,
+        x: u32,
+        y: u32,
+        z: u32,
+        width: u32,
+        height: u32,
+        layers: u32,
+    );
     fn copy(encoder: u32, src: u32, from: f64, dest: u32, to: f64, size: f64);
 }
 
@@ -272,6 +287,32 @@ impl Handle {
     }
     pub fn end(&self) {
         unsafe { end(self.0) }
+    }
+    pub fn copy_pixels(
+        &self,
+        src: u32,
+        layout: wgpu::TexelCopyBufferLayout,
+        dst: super::TextureCopy,
+        size: wgpu::Extent3d,
+    ) {
+        // SAFETY: scalar arguments only. Negative strides mean unspecified.
+        unsafe {
+            copy_pixels(
+                self.0,
+                src,
+                layout.offset as f64,
+                layout.bytes_per_row.map_or(-1.0, f64::from),
+                layout.rows_per_image.map_or(-1.0, f64::from),
+                dst.texture.id,
+                dst.mip_level,
+                dst.origin.x,
+                dst.origin.y,
+                dst.origin.z,
+                size.width,
+                size.height,
+                size.depth_or_array_layers,
+            )
+        }
     }
     pub fn copy(&self, src: u32, start: u64, dest: u32, to: u64, size: Option<u64>) {
         unsafe {

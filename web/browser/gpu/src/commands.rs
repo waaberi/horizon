@@ -62,6 +62,12 @@ impl CommandEncoderInterface for Handle {
         dst: g::TexelCopyTextureInfo<'_>,
         size: g::Extent3d,
     ) {
+        // Animated sprites copy a row-padded staging buffer for each mip.
+        // Keep the common case on the same scalar path as buffer copies.
+        if dst.aspect == g::TextureAspect::All {
+            self.copy_pixels(id!(src.buffer), src.layout, texture_copy(dst), size);
+            return;
+        }
         call(
             self.0,
             (

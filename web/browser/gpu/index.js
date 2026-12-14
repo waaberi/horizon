@@ -377,6 +377,12 @@ export async function createGpu({ canvas, memory, release, display, fail = repor
     scissor: (pass, x, y, width, height) => get(pass).setScissorRect(x, y, width, height),
     viewport: (pass, x, y, width, height, near, far) => get(pass).setViewport(x, y, width, height, near, far),
     end: pass => get(pass).end(),
+    copy_pixels(encoder, src, offset, stride, rows, dest, mipLevel, x, y, z, width, height, layers) {
+      get(encoder).copyBufferToTexture(
+        { buffer: get(src), offset, bytesPerRow: stride < 0 ? undefined : stride, rowsPerImage: rows < 0 ? undefined : rows },
+        { texture: get(dest), mipLevel, origin: [x, y, z] }, [width, height, layers],
+      );
+    },
     copy(encoder, src, start, dest, offset, size) {
       const source = get(src);
       get(encoder).copyBufferToBuffer(source, start, get(dest), offset, size < 0 ? source.size - start : size);
