@@ -38,7 +38,8 @@ overflow-checks = false
 opt-level = 1
 
 [profile.release]
-opt-level = 3
+# The browser compiles the whole client before it can draw the first frame.
+opt-level = "s"
 lto = "thin"
 codegen-units = 8
 strip = "symbols"
