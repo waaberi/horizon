@@ -11,7 +11,6 @@ async function run({ module, memory, ids, port, pack, index, canvas, powerPrefer
   Error.stackTraceLimit = 48;
   const wasi = createWasi({
     memory, port, pack, index, args, env,
-    waitForResources: new WebAssembly.Suspending(() => prepared.promise),
     spawn(arg) {
       const tid = Atomics.add(ids, 0, 1) + 2;
       postMessage({ spawn: { tid, arg } });
@@ -33,7 +32,8 @@ async function run({ module, memory, ids, port, pack, index, canvas, powerPrefer
     memory, canvas, powerPreference, release: id => postMessage({ gpuRelease: id }),
     display: canvas?.copy ? display : undefined,
   });
-  const window = windowImports({ memory, canvas, repaintOverdue: gpu.repaintOverdue });
+  const pageReady = canvas && prepared.promise;
+  const window = windowImports({ memory, canvas, repaintOverdue: gpu.repaintOverdue, pageReady });
   if (canvas) {
     addEventListener('message', ({ data }) => {
       if (data.gpuRelease !== undefined) gpu.horizon_gpu.release(data.gpuRelease);
@@ -50,7 +50,7 @@ async function run({ module, memory, ids, port, pack, index, canvas, powerPrefer
       if (!previous) {
         // The window can finish building the renderer behind the loading
         // page. A direct world launch also waits for these files in Rust.
-        prepared.promise.then(() => postMessage({ frame: true }));
+        pageReady.then(() => postMessage({ frame: true }));
       }
       previous = current;
     });

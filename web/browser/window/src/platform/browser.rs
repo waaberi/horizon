@@ -26,6 +26,13 @@ pub fn set_vsync(enabled: bool) {
     VSYNC.set(enabled);
 }
 
+/// Wait until the page can hand control to the game. The canvas can render
+/// behind the loading page while the last offline files are arriving.
+pub fn wait_for_page() {
+    // SAFETY: Only the window thread calls this import. It takes no pointers.
+    unsafe { window_wait_for_page() }
+}
+
 pub(crate) fn set_gamepad(pad: Option<Gamepad>) {
     PAD.set(pad);
 }
@@ -48,6 +55,7 @@ pub fn paste_text() -> Option<String> {
 
 #[link(wasm_import_module = "horizon_window")]
 unsafe extern "C" {
+    fn window_wait_for_page();
     fn window_copy(ptr: *const u8, len: usize);
     fn window_rumble(millis: u32, strong: f32, weak: f32);
     fn window_shortcuts(ptr: *const u8, len: usize);

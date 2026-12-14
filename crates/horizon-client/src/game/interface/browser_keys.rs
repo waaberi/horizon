@@ -8,7 +8,7 @@ use horizon_client::{
     title::Mode,
 };
 use std::cell::RefCell;
-use winit::{browser::KeyboardShortcuts, keyboard::KeyCode};
+use winit::{keyboard::KeyCode, platform::browser::KeyboardShortcuts};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Target {

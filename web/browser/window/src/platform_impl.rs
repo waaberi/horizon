@@ -7,6 +7,7 @@ use crate::{
     event::{Event, StartCause, WindowEvent},
     event_loop::{self, ControlFlow, DeviceEvents, EventLoopClosed},
     keyboard::{Key, KeyCode, NativeKeyCode, PhysicalKey, SmolStr},
+    platform::browser,
     window::{
         Cursor, CursorGrabMode, CustomCursor, CustomCursorSource, Fullscreen, Icon, ImePurpose,
         ResizeDirection, Theme, UserAttentionType, WindowAttributes, WindowButtons, WindowLevel,
@@ -121,8 +122,7 @@ impl<T: 'static> EventLoop<T> {
         while !active.exiting() {
             // SAFETY: The host writes at most the provided capacity, while
             // this task is suspended with exclusive ownership of the buffer.
-            let n =
-                unsafe { window_frame(buf.as_mut_ptr(), buf.len(), crate::browser::VSYNC.get()) };
+            let n = unsafe { window_frame(buf.as_mut_ptr(), buf.len(), browser::VSYNC.get()) };
             emit(Event::NewEvents(StartCause::Poll), active);
             if n != 0 {
                 input.dispatch(&buf[..n], |event| emit(event, active));

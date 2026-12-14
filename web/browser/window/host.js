@@ -184,7 +184,7 @@ export function attachWindow(canvas, worker, renderScale = 1) {
   };
 }
 
-export function windowImports({ memory, canvas, repaintOverdue }) {
+export function windowImports({ memory, canvas, repaintOverdue, pageReady }) {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const text = (p, n) => decoder.decode(new Uint8Array(memory.buffer, p >>> 0, n).slice());
@@ -226,6 +226,7 @@ export function windowImports({ memory, canvas, repaintOverdue }) {
     window_copy: (p, n) => send({ copy: text(p, n) }),
     window_rumble: (duration, strongMagnitude, weakMagnitude) =>
       send({ rumble: { duration, strongMagnitude, weakMagnitude } }),
+    window_wait_for_page: new WebAssembly.Suspending(() => pageReady),
     window_frame: new WebAssembly.Suspending(async (ptr, capacity, vsync = true) => {
       state.vsync = Boolean(vsync || !state.focused || state.hidden);
       await new Promise(resolve => {

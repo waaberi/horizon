@@ -6118,7 +6118,7 @@ impl Renderer {
         // WebGPU always composites at refresh. The browser's event loop controls
         // whether producing a new frame also waits for that refresh.
         #[cfg(target_os = "wasi")]
-        winit::browser::set_vsync(vsync || setting == Some(PresentMode::Fifo));
+        winit::platform::browser::set_vsync(vsync || setting == Some(PresentMode::Fifo));
         let mode = match chosen_present_mode(&supported, vsync, setting) {
             Some(PresentMode::Mailbox) => wgpu::PresentMode::Mailbox,
             Some(PresentMode::Immediate) => wgpu::PresentMode::Immediate,

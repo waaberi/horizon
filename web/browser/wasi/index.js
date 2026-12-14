@@ -83,7 +83,7 @@ export class WasiExit extends Error {
 // Preview 1 layouts use 32-bit pointers and little-endian fields. WebAssembly
 // passes i32 as signed, even if a pointer is in the upper half of 4 GiB.
 export function createWasi({
-  memory, port, pack, index, args = ['horizon-client'], env = {}, spawn, waitForResources,
+  memory, port, pack, index, args = ['horizon-client'], env = {}, spawn,
   stdout = console.log, stderr = console.error,
 }) {
   const reply = new Int32Array(new SharedArrayBuffer(8));
@@ -212,7 +212,6 @@ export function createWasi({
       close: id => call('net', 'close', id),
     },
     horizon_files: {
-      wait_for_resources: waitForResources,
       download: fd => call('download', fd),
       session_lock: (fd, probe) => call('session_lock', fd, probe),
       index_size: () => index.length,

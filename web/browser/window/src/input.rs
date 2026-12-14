@@ -4,6 +4,7 @@ use crate::event::{
     TouchPhase, WindowEvent,
 };
 use crate::keyboard::{Key, KeyLocation, ModifiersState, PhysicalKey, SmolStr};
+use crate::platform::browser;
 use crate::window::WindowId;
 use serde::Deserialize;
 
@@ -19,7 +20,7 @@ enum InputEvent {
     Key(String, String, bool, bool, u8, u8),
     Text(String),
     Paste(String),
-    Pad(Option<crate::browser::Gamepad>),
+    Pad(Option<browser::Gamepad>),
     Close,
 }
 
@@ -122,7 +123,7 @@ impl Input {
                     }
                 }
                 InputEvent::Pad(pad) => {
-                    crate::browser::set_gamepad(pad);
+                    browser::set_gamepad(pad);
                     continue;
                 }
                 InputEvent::Paste(text) => {
@@ -147,7 +148,7 @@ impl Input {
                         },
                         text: None,
                     };
-                    crate::browser::with_paste(text, || {
+                    browser::with_paste(text, || {
                         emit(window(WindowEvent::KeyboardInput {
                             device_id,
                             event: event.clone(),

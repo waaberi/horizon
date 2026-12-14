@@ -5,9 +5,8 @@ pub use rwh_06 as raw_window_handle;
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
 
 pub mod platform {
-    pub use crate::browser;
+    pub mod browser;
     pub use crate::{modifier_supplement, scancode};
 }
 
-pub mod browser;
 mod platform_impl;

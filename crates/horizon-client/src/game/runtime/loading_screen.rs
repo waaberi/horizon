@@ -460,7 +460,7 @@ impl Loading {
         // Initializing the renderer can overlap the offline download. The
         // first game update, which consumes any pending world entry, cannot.
         #[cfg(target_os = "wasi")]
-        horizon_threads::wasi_files::wait_for_resources();
+        winit::platform::browser::wait_for_page();
         game.previous = Instant::now();
         // Minecraft.onGameLoadFinished: a start that made it this far is clean.
         game.settings.file.set(
