@@ -139,10 +139,10 @@ impl PreparedFiles {
     /// subfolders, in name order, by their names from the root; `None` when
     /// this doesn't hold that folder or has no file in it (list the folder).
     pub fn list(&self, dir: &str) -> Option<Vec<&str>> {
-        if !holds_folder(dir) {
+        if matches!(self.source, Source::Disk(_)) && !holds_folder(dir) {
             return None;
         }
-        let names = self.with_prefix(&format!("{dir}/")).collect::<Vec<_>>();
+        let names = self.with_prefix(&directory_prefix(dir)).collect::<Vec<_>>();
         (!names.is_empty()).then_some(names)
     }
     fn at_or_after(&self, prefix: &str) -> &[Entry] {
@@ -281,10 +281,8 @@ impl MountedPath<'_> {
 
 /// `root`'s file, opened once per process; `None` when it has no usable one.
 pub fn open(root: &Path) -> Option<Arc<PreparedFiles>> {
-    if let Some(path) = mounted(root)
-        && path.name.is_empty()
-    {
-        return Some(path.files.clone());
+    if let Some(path) = mounted(root) {
+        return path.name.is_empty().then(|| path.files.clone());
     }
     type Opened = Vec<(PathBuf, Option<Arc<PreparedFiles>>)>;
     static OPENED: Mutex<Opened> = Mutex::new(Vec::new());
@@ -311,6 +309,13 @@ pub fn open(root: &Path) -> Option<Arc<PreparedFiles>> {
 /// The file holding `path` (a file or folder under a prepared root) and
 /// `path` from that root; `None` when no root above it has a usable file.
 pub fn find(path: &Path) -> Option<(Arc<PreparedFiles>, String)> {
+    if let Some(path) = mounted(path) {
+        return Some((path.files.clone(), path.name.into_owned()));
+    }
+    find_on_disk(path)
+}
+
+fn find_on_disk(path: &Path) -> Option<(Arc<PreparedFiles>, String)> {
     path.ancestors().skip(1).find_map(|root| {
         // Only a root holding one of the folders: no lookup for other paths.
         let rel = path.strip_prefix(root).ok()?;
@@ -326,7 +331,7 @@ fn lookup<T>(path: &Path, get: impl FnOnce(&PreparedFiles, &str) -> T) -> Option
     if let Some(path) = mounted(path) {
         return Some(get(path.files, &path.name));
     }
-    let (files, name) = find(path)?;
+    let (files, name) = find_on_disk(path)?;
     holds_file(&name).then(|| get(&files, &name))
 }
 
@@ -674,6 +679,7 @@ mod tests {
                 ["assets/minecraft/sounds.json",0,3],
                 ["assets/empty",5,0],
                 ["assets/minecraft/sounds/click.ogg",5,4],
+                ["worldgen/noises.json",3,2],
                 ["facts.json",3,2]
             ]"#,
             |start, out| out.copy_from_slice(&b"[1]{}OggS"[start..start + out.len()]),
@@ -718,6 +724,10 @@ mod tests {
             b"{}"
         );
         assert_eq!(read(&root.join("facts.json")).unwrap(), b"{}");
+        let worldgen = root.join("worldgen");
+        assert_eq!(files_under(&worldgen).unwrap(), ["noises.json"]);
+        let (files, dir) = find(&worldgen).unwrap();
+        assert_eq!(files.list(&dir).unwrap(), ["worldgen/noises.json"]);
         fs::remove_dir_all(root).unwrap();
     }
 

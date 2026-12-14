@@ -472,7 +472,9 @@ impl ResourceSource {
             return None;
         }
         match self.0.as_ref() {
-            Storage::Directory(root, _) => root.join(name).is_file().then(|| root.clone()),
+            Storage::Directory(root, _) => {
+                prepared_files::is_file(&root.join(name)).then(|| root.clone())
+            }
             #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             Storage::Archive(_) => None,
             Storage::Prefix { source, prefix } => source.folder_of(&format!("{prefix}{name}")),
@@ -1022,6 +1024,7 @@ mod tests {
             fs::write(path, bytes).unwrap();
         }
         prepared_files::write(&fixture.0).unwrap();
+        fs::remove_file(fixture.0.join(image)).unwrap();
         fs::write(
             fixture.0.join("assets/demo/textures/added.png"),
             b"not prepared",
@@ -1029,10 +1032,12 @@ mod tests {
         .unwrap();
         let source = ResourceSource::directory(fixture.0.clone());
         assert!(source.contains(image));
+        assert_eq!(source.folder_of(image).as_ref(), Some(&fixture.0));
         assert!(source.contains(sound));
         assert_eq!(source.read_limited(image, 5).unwrap(), b"image");
         assert_eq!(source.read_limited(sound, 5).unwrap(), b"sound");
         assert!(!source.contains("assets/demo/textures/added.png"));
+        assert!(source.folder_of("assets/demo/textures/added.png").is_none());
         assert!(!source.contains("assets/demo/textures"));
         assert!(
             source
