@@ -42,8 +42,9 @@ try {
             const wasi = imports.wasi_snapshot_preview1;
             const name = new TextEncoder().encode('game/saves/Overworld ☁/region.mca');
             new Uint8Array(memory.buffer).set(name);
-            if (wasi.path_filestat_set_times(3, 0, 0, name.length, 0n, 1n, 4) ||
-                wasi.fd_sync(3) !== 29 || wasi.fd_sync(3)) throw Error('Expected one failed sync and a retry');
+            if (wasi.path_filestat_set_times(3, 0, 0, name.length, 0n, 1n, 4)) {
+              throw Error('Failed to change region timestamp');
+            }
           }
           const instance = await WebAssembly.instantiate(module, { env: { memory }, ...imports });
           if (thread !== undefined) instance.exports.wasi_thread_start(2, thread);
@@ -114,7 +115,6 @@ try {
           start();
         });
         if (mode === 'create') {
-          await fs.flush();
           const [image] = downloads;
           if (downloads.length !== 1 || image.name !== 'test.png' || image.type !== 'image/png' ||
               image.size !== 100001 || !(await image.bytes()).every(byte => byte === 17)) {

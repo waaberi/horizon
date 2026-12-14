@@ -86,6 +86,17 @@ fn main() {
     let original = Path::new("saves/Overworld ☁");
     let renamed = Path::new("saves/Renamed");
     if mode == "rename" {
+        assert_eq!(fs::read("options.txt").unwrap(), b"music:0.75");
+        // A tutorial update in a running world must not force a disk sync
+        // on close. The injected transaction failure belongs to the first
+        // explicit sync, and closing the session must persist the retry.
+        let lock = original.join("session.lock");
+        let mut session = fs::File::create(&lock).unwrap();
+        session.write_all(b"locked").unwrap();
+        fs::write("options.txt", "music:0.5").unwrap();
+        assert_eq!(session.sync_all().unwrap_err().raw_os_error(), Some(29));
+        drop(session);
+        fs::remove_file(lock).unwrap();
         // Move a closed world without first reading any of its regions.
         assert_eq!(
             original.join("region.mca").metadata().unwrap().len(),
@@ -99,7 +110,7 @@ fn main() {
     let region = world.join("region.mca");
     if mode == "resume" {
         assert!(!original.exists());
-        assert_eq!(fs::read("options.txt").unwrap(), b"music:0.75");
+        assert_eq!(fs::read("options.txt").unwrap(), b"music:0.5");
         assert_eq!(fs::read(&level).unwrap(), b"new");
         assert_eq!(fs::read_dir(world).unwrap().count(), 2);
         let other = region.clone();

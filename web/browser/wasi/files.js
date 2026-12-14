@@ -297,9 +297,11 @@ export function mount({ memory, assets, stored, readFile, changed, flush, downlo
         if (--worldLocks === 0) worldOpen(false);
         return 0;
       });
-      // Settings and the offline profile are written with fs::write, which
-      // closes without fsync. A reload can kill the worker before pagehide.
-      if (file.parent === game && (rights & WRITE)) return flush();
+      // While playing, the tutorial writes settings on the render thread.
+      // Let the normal checkpoint save them with the world. Closing its lock
+      // above still waits for the final save. Outside a world, fs::write is
+      // the last barrier before a reload can discard settings or the profile.
+      if (!worldLocks && file.parent === game && (rights & WRITE)) return flush();
     },
     fd_read: (fd, p, n, result) => io(fd, p, n, result, false),
     fd_write: (fd, p, n, result) => io(fd, p, n, result, true),
