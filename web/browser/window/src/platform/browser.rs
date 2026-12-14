@@ -17,6 +17,7 @@ pub struct Gamepad {
 
 thread_local! {
     static PAD: RefCell<Option<Gamepad>> = const { RefCell::new(None) };
+    static PAD_REMOVED: Cell<bool> = const { Cell::new(false) };
     static PASTE: RefCell<Option<String>> = const { RefCell::new(None) };
     pub(crate) static VSYNC: Cell<bool> = const { Cell::new(true) };
 }
@@ -34,10 +35,18 @@ pub fn wait_for_page() {
 }
 
 pub(crate) fn set_gamepad(pad: Option<Gamepad>) {
+    if pad.is_none() && PAD.with_borrow(Option::is_some) {
+        PAD_REMOVED.set(true);
+    }
     PAD.set(pad);
 }
 
 pub fn gamepad() -> Option<Gamepad> {
+    // A replacement can arrive in the same input batch. Give the game one
+    // poll to cancel held actions before it reads the new controller.
+    if PAD_REMOVED.replace(false) {
+        return None;
+    }
     PAD.with_borrow(Clone::clone)
 }
 

@@ -108,7 +108,16 @@ await withBrowser(files, async page => {
   });
   await expect('pad Some(1118) 513 [-0.2, 0.6] [0.7, -0.3] [0.4, 0.8]');
   await page.waitForFunction(() => window.effect?.type === 'dual-rumble' && window.effect.effect.duration === 22);
-  await page.evaluate(() => window.pads = []);
+  // A held button disappearing with the active pad is not a release on
+  // its replacement, even when the worker receives both in one frame.
+  await page.evaluate(() => {
+    const [first] = window.pads;
+    window.pads = [null, {...first, index:1, buttons:[], axes:[]}];
+    window.dispatchEvent(Object.assign(new Event('gamepaddisconnected'), {gamepad:first}));
+  });
+  await expect('disconnected');
+  await expect('pad Some(1118) 0 [0.0, 0.0] [0.0, 0.0] [0.0, 0.0]');
+  await page.evaluate(() => { window.lines = []; window.pads = []; });
   await expect('disconnected');
   await page.keyboard.press('p');
   await page.waitForFunction(() => document.pointerLockElement !== null);

@@ -125,18 +125,26 @@ export function attachWindow(canvas, worker, renderScale = 1) {
   }, { passive: false });
 
   let activePad, lastPad, padFrame;
-  function samplePad() {
-    const pads = Array.from(navigator.getGamepads?.() || []).filter(p => p?.connected && p.mapping === 'standard');
-    const active = pads.find(p => p.buttons.some(b => b.pressed) || p.axes.some(a => Math.abs(a) > 0.5)) ??
-                   pads.find(p => p.index === activePad) ?? pads[0];
+  function selectPad(active) {
     activePad = active?.index;
     const pad = active ? readPad(active) : null;
     const current = JSON.stringify(pad);
     if (lastPad !== current) { lastPad = current; input({ pad }); }
+  }
+  function samplePad() {
+    const pads = Array.from(navigator.getGamepads?.() || []).filter(p => p?.connected && p.mapping === 'standard');
+    const previous = pads.find(p => p.index === activePad);
+    if (activePad !== undefined && !previous) selectPad(null);
+    selectPad(pads.find(p => p.buttons.some(b => b.pressed) || p.axes.some(a => Math.abs(a) > 0.5)) ??
+              previous ?? pads[0]);
     padFrame = pads.length ? requestAnimationFrame(samplePad) : undefined;
   }
   on(window, 'gamepadconnected', () => {
     if (padFrame === undefined) samplePad();
+  });
+  on(window, 'gamepaddisconnected', ({ gamepad }) => {
+    // A replacement can reuse this index before the next animation frame.
+    if (gamepad.index === activePad) selectPad(null);
   });
   on(worker, 'message', ({data}) => {
     const msg = data?.horizonWindow;
@@ -180,6 +188,16 @@ export function attachWindow(canvas, worker, renderScale = 1) {
     observer.disconnect();
     cancelAnimationFrame(padFrame);
     if (locked()) document.exitPointerLock();
+    else if (pendingLock) {
+      // Older browsers signal the result only through these events.
+      const pending = new AbortController();
+      const release = () => {
+        pending.abort();
+        if (locked()) document.exitPointerLock();
+      };
+      document.addEventListener('pointerlockchange', release, { signal: pending.signal });
+      document.addEventListener('pointerlockerror', release, { signal: pending.signal });
+    }
     canvas.style.cursor = '';
   };
 }
