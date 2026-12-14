@@ -4073,10 +4073,12 @@ dependencies = [
  "bitflags 2.13.2",
  "cursor-icon",
  "dpi",
+ "quote",
  "raw-window-handle",
  "serde",
  "serde_json",
  "smol_str",
+ "syn 3.0.10",
  "tracing",
 ]
 

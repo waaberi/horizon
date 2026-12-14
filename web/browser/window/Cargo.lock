@@ -154,10 +154,12 @@ dependencies = [
  "bitflags",
  "cursor-icon",
  "dpi",
+ "quote",
  "raw-window-handle",
  "serde",
  "serde_json",
  "smol_str",
+ "syn",
  "tracing",
 ]
 

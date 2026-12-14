@@ -1,6 +1,7 @@
 // winit's existing Web backend needs wasm-bindgen's event loop in the DOM.
 // Here the WASI game runs in a dedicated worker. Keep the upstream public API,
 // event types, and key translation tables and supply only the platform backend.
+use quote::ToTokens;
 use std::{env, fs, path::PathBuf};
 
 fn main() {
@@ -44,8 +45,11 @@ fn main() {
             .replace("platform/", "");
         let public = !matches!(name, "cursor" | "icon") && !module.starts_with("web_");
         let scope = if public { "pub" } else { "" };
+        // These files are unmodified upstream code compiled as local modules.
+        // Keep exceptions scoped to them, not the browser implementation.
         modules.push_str(&format!(
-            "#[allow(unexpected_cfgs, dead_code)] #[path = {path:?}] {scope} mod {module};\n"
+            "#[allow(unexpected_cfgs, dead_code, clippy::manual_is_multiple_of, clippy::useless_conversion)]\n\
+             #[path = {path:?}] {scope} mod {module};\n"
         ));
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -55,8 +59,17 @@ fn main() {
     // module binds xkbcommon, which is not available in a browser.
     let layout = src.join("platform_impl/linux/common/xkb/keymap.rs");
     println!("cargo:rerun-if-changed={}", layout.display());
-    let keymap = fs::read_to_string(layout).unwrap();
-    let scancodes = &keymap[keymap.find("pub fn scancode_to_physicalkey").unwrap()
-        ..keymap.find("pub fn keysym_to_key").unwrap()];
+    let source = fs::read_to_string(layout).unwrap();
+    let keymap = syn::parse_file(&source).expect("parse winit's Linux keymap");
+    let mut scancodes = String::new();
+    for name in ["scancode_to_physicalkey", "physicalkey_to_scancode"] {
+        let conversion = keymap
+            .items
+            .iter()
+            .find(|item| matches!(item, syn::Item::Fn(f) if f.sig.ident == name))
+            .unwrap_or_else(|| panic!("winit's Linux keymap is missing {name}"));
+        scancodes.push_str(&conversion.to_token_stream().to_string());
+        scancodes.push('\n');
+    }
     fs::write(out.join("scancodes.rs"), scancodes).unwrap();
 }
