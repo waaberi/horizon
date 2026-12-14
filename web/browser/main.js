@@ -90,6 +90,7 @@ async function start() {
     HORIZON_SUBMIT_THREAD: '0', HORIZON_WORKER_THREADS: String(cores), HORIZON_NO_DATA_FILE: '1',
   };
   const workers = new Set();
+  const idle = [];
   let root, detach, stopped = false;
   let fs, url;
   const audio = await createAudio();
@@ -103,6 +104,8 @@ async function start() {
     stopped = true;
     detach?.();
     for (const worker of workers) worker.terminate();
+    workers.clear();
+    idle.length = 0;
     if (url) URL.revokeObjectURL(url);
     try {
       await Promise.all([opening.then(files => files.close()), audio.close()]);
@@ -111,9 +114,8 @@ async function start() {
     }
     finish(error);
   }
-  function spawn({ canvas: surface, tid, arg }) {
-    if (stopped) return;
-    const worker = new Worker(url, { type: 'module', name: surface ? 'Horizon' : `Horizon #${tid}` });
+  function createWorker(name) {
+    const worker = new Worker(url, { type: 'module', name });
     workers.add(worker);
     worker.onerror = e => stop(new Error(e.message || 'A game worker stopped'));
     worker.onmessage = ({ data }) => {
@@ -138,10 +140,22 @@ async function start() {
       else if (data.exit !== undefined) stop(data.exit ? new Error(`Horizon exited with code ${data.exit}`) : null);
       else if (data.done) {
         if (worker === root) return stop();
-        worker.terminate();
-        workers.delete(worker);
+        // Startup creates bursts of short Rust threads. Keep a few workers
+        // warm without limiting how many threads can run or join at once.
+        if (idle.length < 2 * cores) idle.push(worker);
+        else {
+          worker.terminate();
+          workers.delete(worker);
+        }
       }
     };
+    return worker;
+  }
+  function spawn({ canvas: surface, tid, arg }) {
+    if (stopped) return;
+    // Only the worker is reused. Each thread gets a fresh WASI connection
+    // and WebAssembly instance, including its own stack and globals.
+    const worker = idle.pop() ?? createWorker(surface ? 'Horizon' : `Horizon worker ${tid}`);
     const port = fs.connect();
     // Only the initial thread builds the index in shared WASM memory.
     const index = surface ? fs.index : undefined;
@@ -157,6 +171,7 @@ async function start() {
       WebAssembly.compileStreaming(asset('./horizon.wasm')), opening,
       request('./game-worker.js').then(r => r.blob()),
     ]);
+    if (stopped) return;
     module = compiled;
     fs = files;
     url = URL.createObjectURL(script);
