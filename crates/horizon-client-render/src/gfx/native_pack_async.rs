@@ -167,10 +167,14 @@ impl NativePackLoader {
                 state: Mutex::new(WorkerState::default()),
                 wake: Condvar::new(),
             });
-            let worker_shared = shared.clone();
-            std::thread::Builder::new()
-                .name("Native shader pack".into())
-                .spawn(move || worker_loop(worker_shared))?;
+            // The browser's WebGPU objects live on its rendering worker only: there the build
+            // runs in `submit`, on the caller's thread, and no worker thread is made.
+            if !cfg!(target_os = "wasi") {
+                let worker_shared = shared.clone();
+                std::thread::Builder::new()
+                    .name("Native shader pack".into())
+                    .spawn(move || worker_loop(worker_shared))?;
+            }
             self.shared = Some(shared);
         }
         Ok(self.shared.as_ref().expect("worker initialized"))
@@ -202,6 +206,15 @@ impl NativePackLoader {
         });
         self.in_flight = true;
         shared.wake.notify_all();
+        if cfg!(target_os = "wasi") {
+            let job = state.pending.take();
+            if let Some(job) = job {
+                state.running_cancel = Some(job.cancel.clone());
+                state.busy = true;
+                drop(state);
+                finish(&shared, job);
+            }
+        }
         Ok(())
     }
 
@@ -315,39 +328,43 @@ fn worker_loop(shared: Arc<Shared>) {
                 state = shared.wake.wait(state).unwrap_or_else(|e| e.into_inner());
             }
         };
-
-        let PendingJob {
-            generation,
-            cancel,
-            context,
-            run,
-        } = job;
-        let outcome = crate::crash::contain(std::panic::AssertUnwindSafe(|| run(&cancel)));
-
-        // Store the result only if this generation is still current and not cancelled. Any stale
-        // or cancelled result is dropped after releasing the lock so GPU handles drop on the
-        // worker thread without blocking the main thread.
-        let discarded = {
-            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.running_cancel = None;
-            state.busy = false;
-            let current = generation == shared.generation.load(Ordering::Acquire)
-                && !cancel.load(Ordering::Acquire)
-                && !state.shutdown;
-            let dropped = if current {
-                state.completed = Some(StoredCompleted {
-                    generation,
-                    job: CompletedJob { context, outcome },
-                });
-                None
-            } else {
-                Some((context, outcome))
-            };
-            shared.wake.notify_all();
-            dropped
-        };
-        drop(discarded);
+        finish(&shared, job);
     }
+}
+
+/// Runs one build and keeps its result if it is still the latest.
+fn finish(shared: &Shared, job: PendingJob) {
+    let PendingJob {
+        generation,
+        cancel,
+        context,
+        run,
+    } = job;
+    let outcome = crate::crash::contain(std::panic::AssertUnwindSafe(|| run(&cancel)));
+
+    // Store the result only if this generation is still current and not cancelled. Any stale
+    // or cancelled result is dropped after releasing the lock so GPU handles drop on the
+    // worker thread without blocking the main thread.
+    let discarded = {
+        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.running_cancel = None;
+        state.busy = false;
+        let current = generation == shared.generation.load(Ordering::Acquire)
+            && !cancel.load(Ordering::Acquire)
+            && !state.shutdown;
+        let dropped = if current {
+            state.completed = Some(StoredCompleted {
+                generation,
+                job: CompletedJob { context, outcome },
+            });
+            None
+        } else {
+            Some((context, outcome))
+        };
+        shared.wake.notify_all();
+        dropped
+    };
+    drop(discarded);
 }
 
 #[cfg(test)]

@@ -1110,10 +1110,21 @@ fn checked<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Result<T, St
         Some(e) => {
             // The details are in the error's description or its sources.
             let mut message = match &e {
+                // The browser's backend has the browser's message in the description only.
+                wgpu::Error::Validation { description, .. }
+                | wgpu::Error::Internal { description, .. }
+                    if cfg!(target_os = "wasi") =>
+                {
+                    description.clone()
+                }
                 wgpu::Error::Validation { source, .. } => format!("{source:?}"),
                 e => e.to_string(),
             };
-            let mut source = std::error::Error::source(&e);
+            let mut source = if cfg!(target_os = "wasi") {
+                None
+            } else {
+                std::error::Error::source(&e)
+            };
             while let Some(s) = source {
                 message = format!("{message}: {s}");
                 source = s.source();
@@ -1600,6 +1611,19 @@ fn compile(
         .min(jobs.len().max(1));
     let next = AtomicUsize::new(0);
     let refused = std::sync::Mutex::new(None);
+    // The browser's WebGPU objects live on its rendering worker only: make them there, in order.
+    if cfg!(target_os = "wasi") {
+        for job in jobs {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Err(e) = checked(device, || job.create(device)) {
+                let mut refused = refused.lock().unwrap_or_else(|e| e.into_inner());
+                refused.get_or_insert((job.label().to_owned(), e));
+            }
+        }
+        return refused.into_inner().unwrap_or_else(|e| e.into_inner());
+    }
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {

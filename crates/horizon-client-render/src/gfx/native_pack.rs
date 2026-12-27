@@ -57,10 +57,21 @@ pub(super) fn checked<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> R
         Some(e) => {
             // The details are in the error's description or its sources.
             let mut message = match &e {
+                // The browser's backend has the browser's message in the description only.
+                wgpu::Error::Validation { description, .. }
+                | wgpu::Error::Internal { description, .. }
+                    if cfg!(target_os = "wasi") =>
+                {
+                    description.clone()
+                }
                 wgpu::Error::Validation { source, .. } => format!("{source:?}"),
                 e => e.to_string(),
             };
-            let mut source = std::error::Error::source(&e);
+            let mut source = if cfg!(target_os = "wasi") {
+                None
+            } else {
+                std::error::Error::source(&e)
+            };
             while let Some(s) = source {
                 message = format!("{message}: {s}");
                 source = s.source();

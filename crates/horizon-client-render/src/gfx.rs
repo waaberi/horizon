@@ -8172,7 +8172,13 @@ impl Renderer {
             }
         };
         // wgpu validates each of the pack's modules again, and runs its backend, on this thread.
-        let thread = horizon_shaders::spawn_on_glsl_stack("Shader pack", build);
+        // The browser's WebGPU objects live on its rendering worker only: there the pack is
+        // built here, now, and the next poll installs it.
+        let thread = if cfg!(target_os = "wasi") {
+            Ok(PackThread::Done(build()))
+        } else {
+            horizon_shaders::spawn_on_glsl_stack("Shader pack", build).map(PackThread::Thread)
+        };
         match thread {
             Ok(thread) => {
                 // The last pack doesn't draw this dimension meanwhile.
@@ -18813,11 +18819,32 @@ struct PackLoading {
     /// Held to be dropped with it: that cancels the build.
     _cancel: CancelOnDrop,
     #[allow(clippy::type_complexity)]
-    thread: std::thread::JoinHandle<
+    thread: PackThread<
         std::result::Result<std::result::Result<pack_post::PackPost, pack_post::Refused>, String>,
     >,
     label: String,
     started: std::time::Instant,
+}
+
+/// A `shaders/` pack's build: on a thread of its own, or (in the browser, whose WebGPU objects
+/// live on the rendering worker only) already done on the caller's.
+enum PackThread<T> {
+    Thread(std::thread::JoinHandle<T>),
+    Done(T),
+}
+impl<T> PackThread<T> {
+    fn is_finished(&self) -> bool {
+        match self {
+            Self::Thread(thread) => thread.is_finished(),
+            Self::Done(_) => true,
+        }
+    }
+    fn join(self) -> std::thread::Result<T> {
+        match self {
+            Self::Thread(thread) => thread.join(),
+            Self::Done(value) => Ok(value),
+        }
+    }
 }
 
 /// Sets its flag when dropped: `PackLoading`'s cancel, which `PackPost::new` checks per program.
