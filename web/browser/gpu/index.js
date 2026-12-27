@@ -161,11 +161,14 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
       : error instanceof GPUInternalError ? "internal" : "validation";
     return `${kind}:${error.message}`;
   }
-  device.addEventListener("uncapturederror", event => {
-    event.preventDefault();
-    const message = errorMessage(event.error);
+  function uncaptured(error) {
+    const message = errorMessage(error);
     console.error("WebGPU", message);
     events.push(message);
+  }
+  device.addEventListener("uncapturederror", event => {
+    event.preventDefault();
+    uncaptured(event.error);
   });
   device.lost.then(reason => {
     events.push(`lost:${reason.message}`);
@@ -198,7 +201,53 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
   function get(id) {
     const value = objects.get(id >>> 0);
     if (value === undefined) throw new Error(`WebGPU handle ${id} is no longer live`);
-    return value;
+    return value instanceof LazyPipeline ? value.pipeline() : value;
+  }
+
+  // Render pipelines made outside an error scope compile through
+  // createRenderPipelineAsync: Chromium compiles those on GPU-process worker
+  // threads in parallel, while createRenderPipeline compiles one after another
+  // on the GPU process's main thread, in front of every later command. The
+  // game makes some 230 pipelines at start; the world's terrain variants take
+  // 0.3 to 0.6 s each, and the loading screen's first frame used to wait for
+  // all of them. A pipeline used before its compile finishes is made
+  // synchronously right then, so nothing waits on a promise. An async failure
+  // falls back to the synchronous call too. That call runs in its own error
+  // scopes, whose errors go to the same event list as uncaptured ones: an
+  // error belongs to where the pipeline was asked for (outside any scope), not
+  // to a scope the game may have open when the fallback runs. Inside an error
+  // scope (shader packs check their pipelines that way) creation stays
+  // synchronous.
+  let errorScopes = 0;
+  const ASYNC_PIPELINES = typeof device.createRenderPipelineAsync === "function";
+  class LazyPipeline {
+    constructor(desc) {
+      this.desc = desc;
+      this.ready = undefined;
+      device.createRenderPipelineAsync(desc).then(
+        made => {
+          this.ready ??= made;
+          this.desc = undefined;
+        },
+        () => { this.pipeline(); },
+      ).catch(fail);
+    }
+    pipeline() {
+      if (!this.ready) {
+        device.pushErrorScope("out-of-memory");
+        device.pushErrorScope("internal");
+        device.pushErrorScope("validation");
+        try {
+          this.ready = device.createRenderPipeline(this.desc);
+        } finally {
+          this.desc = undefined;
+          for (const scope of [device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]) {
+            scope.then(error => error && uncaptured(error), fail);
+          }
+        }
+      }
+      return this.ready;
+    }
   }
 
   // WebGPU forbids overlapping getMappedRange calls, even for two reads.
@@ -353,6 +402,13 @@ export async function createGpu({ canvas, memory, release, display, powerPrefere
         return 0;
       }
       if (method === "getCurrentTexture") return keep(surface);
+      if (method === "pushErrorScope") errorScopes++;
+      if (method === "popErrorScope") errorScopes = Math.max(0, errorScopes - 1);
+      // An "auto" layout pipeline is asked for its bind group layouts right
+      // away, which would force the synchronous compile anyway.
+      if (method === "createRenderPipeline" && !target && !errorScopes && ASYNC_PIPELINES && args[0]?.layout !== "auto") {
+        return keep(new LazyPipeline(...args));
+      }
       const object = get(target);
       if (method === "unmap" || method === "destroy") mappings.delete(object);
       return keep(object[method](...args));
