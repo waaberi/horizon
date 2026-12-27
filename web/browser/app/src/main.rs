@@ -1,6 +1,7 @@
 //! Horizon's browser worker. The optional multiplayer bridge owns remote sockets.
 #[path = "../../audio/output.rs"]
 mod audio;
+mod heap;
 mod network;
 
 use horizon_client::entry;
@@ -27,6 +28,7 @@ fn install_assets() {
 }
 
 fn main() {
+    heap::configure();
     install_assets();
     horizon_protocol::connection::browser::install(network::open, network::pack);
     horizon_client_render::audio::set_browser_output(audio::sample_rate(), audio::write);
